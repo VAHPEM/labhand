@@ -162,12 +162,17 @@ def win_gui_run(program: str, args: str = "", wait: int = 6, kill: bool = True,
 @mcp.tool(annotations=_act("Frida-instrument a Windows process"))
 def win_frida(script: str, program: str | None = None, args: str = "",
               pid: int | None = None, wait: int = 8, kill: bool = True, desktop: bool = False,
-              max_lines: int = 800, timeout: int = 90, host: str | None = None):
+              max_lines: int = 800, timeout: int = 90, host: str | None = None,
+              python: str | None = None):
     """Instrument a Windows process with a Frida JavaScript script (spawn by
-    `program` or attach by `pid`); returns every send()/log() line."""
+    `program` or attach by `pid`); returns every send()/log() line. `python`: omit for
+    the host's default interpreter (x64 on the ARM64 VM: x64 targets only); "arm64" =
+    the native ARM64 Python of the inventory key <NAME>_PYTHON_ARM64, for native ARM64
+    targets; or an interpreter path."""
     return _emit(windows.win_frida(script, program=program, args=args, pid=pid,
                                    wait=wait, kill=kill, desktop=desktop,
-                                   max_lines=max_lines, timeout=timeout, host=host))
+                                   max_lines=max_lines, timeout=timeout, host=host,
+                                   python=python))
 
 
 @mcp.tool(annotations=_observe("Dump Windows UI control tree"))

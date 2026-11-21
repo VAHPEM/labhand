@@ -416,7 +416,12 @@ def test_scratch_unique_win_frida_no_desktop(lab):
     seen = []
 
     def respond(host, cmd):
-        m = re.fullmatch(r'"[^"]+" "(?P<drv>[^"]+)" "(?P<cfg>[^"]+)"', cmd)
+        # the driver runs under the tree-killing launcher (remote.win_run_bounded): the
+        # driver command line is in the launcher's per-call command file
+        launch = re.fullmatch(r'"[^"]+" "[^"]+\\_lh_winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', cmd)
+        if not launch:
+            return "", ""
+        m = re.fullmatch(r'"[^"]+" "(?P<drv>[^"]+)" "(?P<cfg>[^"]+)"', fs.text(launch["cf"]))
         assert m, cmd
         drv = m["drv"][len(WINS) + 1:]
         assert fs.text(drv) == windows._FRIDA_DRIVER
@@ -426,7 +431,7 @@ def test_scratch_unique_win_frida_no_desktop(lab):
         log = re.search(r"var LOG_PATH='([^']+)'", src).group(1).rsplit("/", 1)[-1]
         fs.files[f"{WD}/{log}"] = b"logged line\n"          # the hook's log() wrote it
         seen.append(dict(drv=drv, cfg=m["cfg"], js=js, log=log, src=src))
-        return "FRIDA_VERSION=17\nSCRIPT_LOADED=yes\nSEND_COUNT=1\n__FRIDA_END__", ""
+        return "FRIDA_VERSION=17\nSCRIPT_LOADED=yes\nSEND_COUNT=1\n__FRIDA_END__\n__RC=0\n", ""
     lab.respond = respond
     r1 = windows.win_frida("send('one')", pid=1234, host="windows")
     r2 = windows.win_frida("send('two')", pid=1234, host="windows")
@@ -581,10 +586,18 @@ def test_scratch_unique_windows_generated_text_quotes_and_deletes(lab):
     shot = re.search(r'\$bmp\.Save\("\$S\\([^"]+)"', body).group(1)
     assert SAFE.fullmatch(shot) and SCRATCH.fullmatch(shot) and "_screen.png" not in body
 
-    # win_frida without desktop: driver path and config name double-quoted
-    lab.respond = lambda h, c: ("SCRIPT_LOADED=yes\n__FRIDA_END__", "")
+    # win_frida without desktop: driver path and config name double-quoted (in the
+    # command file of the tree-killing launcher, remote.win_run_bounded)
+    lines = []
+
+    def resp(h, c):
+        launch = re.fullmatch(r'"[^"]+" "[^"]+\\_lh_winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', c)
+        if launch:
+            lines.append(fs.text(launch["cf"]))
+        return ("SCRIPT_LOADED=yes\n__FRIDA_END__\n__RC=0", "")
+    lab.respond = resp
     windows.win_frida("send(1)", pid=1, host="windows")
-    line = lab.cmds[-1][1]
+    line = lines[-1]
     m = re.fullmatch(r'"[^"]+" "(?P<drv>[^"]+)" "(?P<cfg>[^"]+)"', line)
     assert m and SAFE.fullmatch(m["cfg"]) and SAFE.fullmatch(m["drv"][len(WINS) + 1:]), line
     assert fs.scratch_left() == []

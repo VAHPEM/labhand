@@ -338,6 +338,28 @@ import json, sys, time, os
 _HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.path.join(_HERE, os.path.basename(sys.argv[1])), "r", encoding="utf-8"))
 MAXL = int(CFG.get("max_lines", 800))
+_SP = CFG.get("stage_path")
+if _SP:
+    # desktop runs: the session-1 task hands its output over only when it completes, so a
+    # timed-out call would lose every stage line; tee them into the per-call stage file
+    class _Tee(object):
+        def __init__(self, a, path):
+            self.a, self.f = a, open(path, "a", encoding="utf-8")
+        def write(self, x):
+            try:
+                self.f.write(x); self.f.flush()
+            except Exception:
+                pass
+            return self.a.write(x)
+        def flush(self):
+            try:
+                self.f.flush()
+            except Exception:
+                pass
+            self.a.flush()
+        def __getattr__(self, name):
+            return getattr(self.a, name)
+    sys.stdout = _Tee(sys.stdout, _SP)
 try:
     import frida
 except Exception as e:
@@ -345,6 +367,8 @@ except Exception as e:
     print("(install it on the Windows VM with:  python -m pip install frida frida-tools)")
     print("__FRIDA_END__"); sys.exit(0)
 print("FRIDA_VERSION=%s" % frida.__version__)
+import sysconfig   # win-amd64 / win-arm64 = the interpreter's own build (platform.machine()
+print("FRIDA_PYTHON=%s %s" % (sysconfig.get_platform(), sys.executable))  # says the OS's)
 js = open(CFG["js_path"], "r", encoding="utf-8").read()
 lines = []
 def _empty_obj(v):
@@ -379,7 +403,13 @@ def on_message(message, data):
 pid = None; spawned = False
 try:
     if CFG.get("pid"):
-        pid = int(CFG["pid"]); print("MODE=attach pid=%d" % pid)
+        pid = int(CFG["pid"]); _img = ""
+        try:      # the image name now, so a kill after a timeout can check the pid was not reused
+            _img = next((p.name for p in frida.get_local_device().enumerate_processes()
+                         if p.pid == pid), "")
+        except Exception:
+            pass
+        print("MODE=attach pid=%d image=%s" % (pid, _img or "?"))
     else:
         argv = [CFG["program"]] + [str(a) for a in (CFG.get("args") or [])]
         pid = frida.spawn(argv); spawned = True
@@ -463,6 +493,44 @@ _FRIDA_PRELUDE_TMPL = (
 )
 
 
+# Native ARM64 targets (measured 2026-11-21 on the ARM64 Windows VM, build 26200): the
+# default interpreter (<NAME>_PYTHON, an x64 Python 3.14 + x64 frida 17.18.0 running under
+# emulation) hooks x64 targets only; spawning the ARM64 C:\Windows\System32\notepad.exe
+# fails with "NotSupportedError: missing helper able to handle the given target". A native
+# ARM64 Python 3.14.7 + frida 17.18.0 (PyPI wheel cp37-abi3-win_arm64) spawns and hooks it
+# (Process.arch == 'arm64', Interceptor on kernelbase!CreateFileW fires). `python=` picks
+# the interpreter the driver runs under: None = the host's default (unchanged), "arm64" =
+# the inventory key <NAME>_PYTHON_ARM64, anything else = that interpreter path.
+_FRIDA_ARCH_HINT = ("; 'missing helper able to handle the given target' = the target's "
+                    "architecture differs from this frida's (the default Python on the "
+                    "ARM64 VM is x64: it hooks x64 targets only). For a native ARM64 "
+                    "target pass python='arm64' (inventory key <NAME>_PYTHON_ARM64)")
+_PY_PATH_OK = re.compile(r"^[A-Za-z0-9 _.:\\/()+,~-]+$")
+
+
+def _frida_python(host, python):
+    """(interpreter, error) for win_frida's `python=`: None -> (None, None) = the host's
+    default; "arm64" -> <NAME>_PYTHON_ARM64 from the inventory; else the path given."""
+    if python is None or str(python).strip() == "":
+        return None, None
+    want = str(python).strip()
+    if want.lower() == "arm64":
+        key = f"{hosts.prefix(host)}_PYTHON_ARM64"
+        want = hosts.setting(host, "PYTHON_ARM64")
+        if not want:
+            return None, (f"win_frida: python='arm64' needs the inventory key {key} (the "
+                          "path of a native ARM64 python.exe with frida installed on "
+                          f"{host}); it is not set")
+        src = key
+    else:
+        src = "python="
+    if not _PY_PATH_OK.match(want):
+        return None, (f"win_frida: {src} {want!r} is not a plain interpreter path (letters, "
+                      "digits, space and _.:\\/()+,~- only: it is quoted into cmd.exe and "
+                      "PowerShell command lines)")
+    return want, None
+
+
 # MEASURED ch8 run 1, steps 27-38: the Brain tried to have its hook write
 # `samples/hook_log.txt` - a RELATIVE path, which frida resolves against the TARGET
 # process's working directory, not samples/ - and got "No such file or directory".
@@ -534,11 +602,15 @@ def _frida_timeout_msg(text, timeout, desktop, wait, driven):
 def win_frida(script, program=None, args="", pid=None, wait=8, kill=True,
               desktop=False, max_lines=800, timeout=90,
               drive=None, drive_window=None, drive_pause=250, drive_after=2,
-              launch=None, launch_wait=5, bat_text="", bat_names=(), host=None):
+              launch=None, launch_wait=5, bat_text="", bat_names=(), host=None,
+              python=None):
     _h, _err = hosts.check(host, "win_frida", "windows")
     if _err:
         return _err
     host = _h.name
+    frida_py, _perr = _frida_python(host, python)
+    if _perr:
+        return VMResult(False, _perr)
     # `wait` is time spent INSIDE the driver letting hooks run; `timeout` bounds the whole
     # driver from outside. MEASURED ch8 run 5 s58: the Brain asked for wait=200 (to press
     # 25x10 keys and measure) but left timeout=90, so the driver was killed at 90 s every
@@ -657,22 +729,118 @@ def win_frida(script, program=None, args="", pid=None, wait=8, kill=True,
     tok = remote.scratch_token()
     js_name, cfg_name = f"_lh_frida_js_{tok}.js", f"_lh_frida_cfg_{tok}.json"
     drv_name, drive_name = f"_lh_frida_drv_{tok}.py", f"_lh_frida_drive_{tok}.ps1"
-    log_name = f"_lh_frida_log_{tok}.txt"
+    log_name, stage_name = f"_lh_frida_log_{tok}.txt", f"_lh_frida_stage_{tok}.txt"
     try:
         return _win_frida_run(host, script, program, pid, prog, arglist, wait, kill,
                               desktop, max_lines, timeout, drive_names, drive_window,
                               drive_pause, drive_after, frida_sync_note,
-                              js_name, cfg_name, drv_name, drive_name, log_name)
+                              js_name, cfg_name, drv_name, drive_name, log_name,
+                              python=frida_py, stage_name=stage_name)
     finally:
-        remote.remove_quiet([js_name, cfg_name, drv_name, drive_name, log_name], host=host)
+        remote.remove_quiet([js_name, cfg_name, drv_name, drive_name, log_name, stage_name],
+                            host=host)
+
+
+# MEASURED 2026-11-21 on the ARM64 Windows VM, before this fix: the non-desktop driver ran
+# under a bare ssh_exec, so a call that hit its timeout came back while cmd -> the driver's
+# python -> the spawned target (a direct child of the driver) all kept running on the VM;
+# with kill=False the target stayed for good, and nothing the driver printed before the
+# stall came back (its stdout was block-buffered). Now it runs under
+# remote.win_run_bounded like every other Windows command: the WHOLE tree is killed with
+# taskkill /T /F at `timeout`, and the output streams (PYTHONUNBUFFERED) so the stage
+# markers printed before the kill survive. Then the target pid the driver printed is killed
+# once more by pid AND image name (`/PID n /FI "IMAGENAME eq x"` is an AND: a pid reused
+# meanwhile by a program with another image is left alone): a spawned target always, with
+# /T (this call created it and anything it started; it may still be suspended); an attached
+# one only with kill=True and WITHOUT /T, by the image name the driver recorded at attach
+# time (a finished call only frida.kill()s that one process; its children were not created
+# by this call). No recorded image -> no kill.
+# A finished run needs the driver's __FRIDA_END__ AND the launcher's __RC=0 AND no kill: a
+# spawned target shares the driver's stdout and can print __FRIDA_END__ itself (review F1,
+# 2026-11-21), so a run killed at the limit is reported as killed even after an END line.
+def _frida_bounded(host, python, drv, cfg_name, timeout, prog, pid, kill):
+    """Run the frida driver outside session 1 with a real, tree-killing timeout.
+    Returns (text, state): state is "ok", "killed" (the launcher killed the tree at the
+    limit), "timeout" (the SSH read gave up first) or "rc=<n>" (the driver exited without
+    finishing)."""
+    o, e = remote.win_run_bounded(f'"{python}" "{drv}" "{cfg_name}"', int(timeout),
+                                  host=host)
+    o = o or ""
+    # the launcher's last stdout line; its own stderr (e) comes after it, so look in o only
+    rc = re.search(r"\s*__RC=(\d+)\s*$", o)
+    if rc:
+        o = o[:rc.start()]
+    killed = "__TIMEOUT_KILLED__" in o
+    o = re.sub(r"[ \t]*__TIMEOUT_KILLED__[^\n]*\n?", "", o)
+    text = (o + "\n" + (e or "")).strip()
+    if "__FRIDA_END__" in text and rc and rc.group(1) == "0" and not killed:
+        return text, "ok"
+    state = "killed" if killed else ("timeout" if not rc else f"rc={rc.group(1)}")
+    note = _frida_kill_target(host, text, prog, pid, kill)
+    return (text + "\n" + note if note else text), state
+
+
+def _frida_kill_target(host, text, prog, pid, kill):
+    """After a driver that did not finish: kill the target it spawned (or attached to,
+    with kill=True), by pid AND image name; never without the image name."""
+    # the FIRST such line is the driver's own: it prints it before the target is resumed,
+    # so a target writing a forged one to the shared stdout can only come later
+    m = None if pid else re.search(r"^MODE=spawn pid=(\d+)", text or "", re.M)
+    if m:
+        tpid, tree = int(m.group(1)), "/T "
+        image = str(prog or "").replace("/", "\\").rsplit("\\", 1)[-1]
+        if image and "." not in image:
+            image += ".exe"        # CreateProcess appends .exe to a name without one
+    elif pid and kill:
+        # attach mode: nothing shares the driver's stdout, the line is the driver's own
+        tpid, tree = int(pid), ""
+        a = re.search(r"^MODE=attach pid=%d image=([^\r\n]*?)[ \t\r]*$" % tpid,
+                      text or "", re.M)
+        image = a.group(1) if a else ""
+        if image in ("", "?"):
+            return (f"TARGET_KILL pid={tpid}: skipped (the driver recorded no image name "
+                    "for it, so a reused pid could not be told apart)")
+    else:
+        return ""
+    if not image:
+        return f"TARGET_KILL pid={tpid}: skipped (no image name to filter on)"
+    if not re.fullmatch(r"[A-Za-z0-9 ._()+,=@#~!-]+", image):
+        return f"TARGET_KILL pid={tpid}: skipped (image name {image!r} cannot be filtered)"
+    cmd = f'taskkill /F {tree}/PID {tpid} /FI "IMAGENAME eq {image}"'
+    try:
+        o, e = remote.ssh_exec(cmd + " 2>&1", host=host, read_timeout=25)
+    except Exception as ex:  # noqa: BLE001 - the result of the call stands
+        return f"TARGET_KILL_FAILED pid={tpid}: {ex.__class__.__name__}: {ex}"
+    return f"TARGET_KILL pid={tpid}: " + " ".join(((o or "") + (e or "")).split())[:300]
+
+
+# MEASURED 2026-11-21 on the ARM64 Windows VM: a desktop=True call that timed out came back
+# with NO driver output - run_in_session1 writes the task's output only when its body
+# completes - so _frida_timeout_msg said "never reached SCRIPT_LOADED" while the target had
+# been spawned, hooked and was running. The driver now tees its stdout into the per-call
+# stage file; on a timeout that file is the driver's output.
+def _frida_staged(host, text, stage_name):
+    """`text` from a timed-out desktop run, completed by the driver's stage file."""
+    try:
+        staged = remote.read_bytes(f"{_wd()}/{stage_name}",
+                                   host=host).decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001 - no stage file: the driver never started
+        return text
+    if not staged or "FRIDA_VERSION=" in (text or ""):
+        return text
+    return ((text or "").strip() + "\n" + staged).strip()
 
 
 def _win_frida_run(host, script, program, pid, prog, arglist, wait, kill, desktop,
                    max_lines, timeout, drive_names, drive_window, drive_pause, drive_after,
-                   frida_sync_note, js_name, cfg_name, drv_name, drive_name, log_name):
+                   frida_sync_note, js_name, cfg_name, drv_name, drive_name, log_name,
+                   python=None, stage_name=None):
+    python = python or remote.python_for(host)
     cfg = {"program": prog, "args": arglist, "wait": float(wait),
            "kill": bool(kill), "max_lines": int(max_lines),
            "js_path": remote.win_samples(host) + "\\" + js_name}
+    if desktop and stage_name:
+        cfg["stage_path"] = remote.win_samples(host) + "\\" + stage_name
     if pid:
         cfg["pid"] = int(pid)
     drive_ps1_local = None
@@ -697,27 +865,49 @@ def _win_frida_run(host, script, program, pid, prog, arglist, wait, kill, deskto
                                  f"{e.__class__.__name__}: {e}")
 
     drv = remote.win_samples(host) + "\\" + drv_name
+    state = "ok"
     if desktop:
         text, timed_out = _session1(host, 
-            '& "' + remote.python_for(host) + '" "' + drv + '" "' + cfg_name + '" 2>&1',
+            '& "' + python + '" "' + drv + '" "' + cfg_name + '" 2>&1',
             timeout=int(timeout), task="labhand_frida")
+        if timed_out and stage_name:
+            text = _frida_staged(host, text, stage_name)
     else:
-        o, e = remote.ssh_exec('"' + remote.python_for(host) + '" "' + drv + '" "'
-                               + cfg_name + '"',
-                               host=host, read_timeout=int(timeout) + 30)
-        text = ((o or "") + (e or "")).strip()
-        timed_out = "__FRIDA_END__" not in text
+        text, state = _frida_bounded(host, python, drv, cfg_name,
+                                     timeout, prog, pid, kill)
+        timed_out = state in ("timeout", "killed")
 
+    ended = "__FRIDA_END__" in text
     text = _fix_js_lines(text.replace("__FRIDA_END__", "").strip())
     if frida_sync_note:
         text = frida_sync_note + "\n" + text
     if "FRIDA_MISSING" in text:
         return VMResult(False, "win_frida: frida is not importable on the Windows VM - "
                                  + text[:300])
+    if state.startswith("rc="):
+        return VMResult(False, f"win_frida: the driver exited ({state}) without "
+                                 "finishing - a crash of the driver or of frida itself, "
+                                 "not a timeout and not a result\n" + text[-1500:])
+    if state == "killed" and ended:
+        # an END line and a kill: either the driver finished and its teardown hung, or the
+        # target printed END into the shared stdout - the run is not reported as finished
+        m = re.search(r"^SEND_COUNT=(\d+)", text, re.M)
+        detail, _ = _spill(host, text, "frida")
+        return VMResult(False, f"win_frida: KILLED at the {int(timeout)}s limit (whole "
+                                 "process tree) after an __FRIDA_END__ line - that line "
+                                 "may come from the spawned target (it shares the "
+                                 "driver's stdout), so this is not a finished run; "
+                                 + (f"the output shows SEND_COUNT={m.group(1)} before the "
+                                    "kill (see detail)" if m else
+                                    "the driver never printed SEND_COUNT, so the hooks' "
+                                    "send() lines are lost")
+                                 + "\n" + text[-600:], detail=detail, info=detail)
     if timed_out:
+        killed_note = (f" The call was KILLED at the {int(timeout)}s limit (whole process "
+                       "tree)." if state == "killed" else "")
         return VMResult(False, _frida_timeout_msg(text, int(timeout), desktop,
                                                     wait, bool(drive_names))
-                                 + "\n" + text[-600:])
+                                 + killed_note + "\n" + text[-600:])
     if not text:
         return VMResult(False, "win_frida: the driver produced NO output at all - "
                                  "that is a plumbing failure, not a result")
@@ -754,6 +944,8 @@ def _win_frida_run(host, script, program, pid, prog, arglist, wait, kill, deskto
         head += "; the SCRIPT threw (see JS_ERROR - check the Frida 17 API names)"
     if ferr:
         head += "; frida itself errored (see FRIDA_ERROR)"
+        if "missing helper able to handle the given target" in text:
+            head += _FRIDA_ARCH_HINT
     # ok=False when the script never ran: a JS_ERROR with nothing sent used to return
     # ok=True, so the error text itself scored as "novel information" -> progress, the
     # stall counter reset, and a KNOWN fact was recorded about a hook that never
