@@ -575,7 +575,9 @@ class Ledger:
             "pending_verification": [p for p in self.problems() if p["status"] == "pending_verification"],
             "blocked": [n for n in self.nodes() if n["status"] == "blocked"],
             "questions": [q for q in self.questions("open")],
-            "proposed": [p for p in self.problems() if p["status"] == "proposed"],
+            # A proposal the worker blocked while it waited is still waiting for the human.
+            "proposed": [p for p in self.problems()
+                         if p["status"] == "proposed" or (p["status"] == "blocked" and self.blocked_proposal(p["id"]))],
         }
 
     def workable(self):
@@ -855,7 +857,7 @@ class Ledger:
             raise LedgerError("propose_done takes a problem id (P<n>)")
         if p["status"] in ("done", "abandoned"):
             raise LedgerError(f"{problem_id} is already {p['status']}")
-        if p["status"] == "proposed":
+        if p["status"] == "proposed" or self.blocked_proposal(problem_id):
             raise LedgerError(f"{problem_id} is a proposed problem waiting for the human to accept it")
         candidate = (candidate or "").strip()
         if not candidate:
@@ -1120,19 +1122,47 @@ class Ledger:
 
         return self._mutate(actor, "propose_problem", apply)
 
+    def blocked_proposal(self, problem_id):
+        """True when `problem_id` is blocked and got there straight from "proposed": the worker blocked its own
+        proposal while it waited (measured 2026-11-21: P4 proposed, then set blocked "awaiting the orchestrator's
+        accept/reject"; the acceptance was refused, the watchdog ended the next session with no_open_problems).
+        It is still a proposal: not accepted yet. A problem blocked after its acceptance (or blocked from todo /
+        in_progress by a question) is not one. The answer comes from the event log, newest first: the change
+        that put the problem into its current blocked state names the status it came from."""
+        p = self.node(problem_id)
+        if p["kind"] != "problem" or p["status"] != "blocked":
+            return False
+        rows = self.db.execute(
+            "SELECT type, payload FROM events WHERE type IN ('status', 'reopen', 'accept_problem', "
+            "'reject_problem', 'propose_problem', 'followup_problem', 'propose_done', 'verify_forced') "
+            "AND payload LIKE ? ORDER BY seq DESC", (f'%"id": "{problem_id}"%',))
+        for etype, payload in rows:
+            try:
+                d = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("id") != problem_id:
+                continue
+            if etype == "status" and d.get("to") == "blocked":
+                if d.get("from") == "blocked":
+                    continue                          # blocked again with another reason: look further back
+                return d.get("from") == "proposed"
+            return False                              # any other change of this problem came last
+        return False
+
     def accept_problem(self, problem_id, accept=True, note="", actor="human"):
         if actor not in HUMAN_ACTORS:
             raise LedgerError("only the human accepts or rejects a proposed problem")
         p = self.node(problem_id)
-        if p["kind"] != "problem" or p["status"] != "proposed":
+        if p["kind"] != "problem" or not (p["status"] == "proposed" or self.blocked_proposal(problem_id)):
             raise LedgerError(f"{problem_id} is not a proposed problem ({p['kind']}, {p['status']})")
         if not accept and len((note or "").strip()) < MIN_REASON:
             raise LedgerError("say why it is rejected")
         new = "todo" if accept else "abandoned"
 
         def apply(cur, seq):
-            cur.execute("UPDATE nodes SET status=?, reason=?, updated_seq=? WHERE id=?",
-                        (new, _clip(note or ("accepted by the human" if accept else "")), seq, problem_id))
+            cur.execute("UPDATE nodes SET status=?, reason=?, blocked_by_question=NULL, updated_seq=? WHERE id=?",
+                        (new, _clip(note or (f"accepted by the {actor}" if accept else "")), seq, problem_id))
             if not accept:
                 self._drop_questions(cur, problem_id, f"{problem_id} was rejected")
                 # Its items go with it (measured 2026-11-13: P7 rejected, P7.S1 still listed as todo under it).
@@ -1143,7 +1173,7 @@ class Ledger:
                                     (_clip(f"{problem_id} was rejected"), seq, nid))
             if accept:
                 self._bump(cur, "progress")
-            return {"id": problem_id, "accepted": accept, "note": note}
+            return {"id": problem_id, "accepted": accept, "note": note, "from": p["status"], "to": new}
 
         return self._mutate(actor, "accept_problem" if accept else "reject_problem", apply)
 
@@ -1383,9 +1413,11 @@ class Ledger:
                     lines.append(f"{pad}REOPENED by {who(hn['actor'])}, note: {hn['note']}")
                 elif hn["type"] == "verify":
                     lines.append(f"{pad}CANDIDATE REJECTED by {who(hn['actor'])}, note: {hn['note']}")
-            if n["status"] == "proposed":
+            if n["status"] == "proposed" or (n["kind"] == "problem" and n["status"] == "blocked"
+                                             and self.blocked_proposal(nid)):
                 lines.append(f"{pad}WAITING FOR APPROVAL: a proposed problem; do not work on it until the human or "
-                             "the orchestrator accepts it (it becomes todo then)")
+                             "the orchestrator accepts it (it becomes todo then). Do not block it while it waits: "
+                             "keep working on the other problems")
             if hn and hn["type"] == "reject_problem" and n["status"] == "abandoned":
                 lines.append(f"{pad}REJECTED proposal, by {who(hn['actor'])}: {hn['note']} -- do not work on it "
                              "or propose it again under another name")

@@ -135,7 +135,8 @@ def propose_problem(L, title, rationale, evidence_ids=None):
     if r["status"] == "todo":
         return f"added {r['id']} \"{title}\": it is open now and part of the run; work on it like any other problem"
     return (f"proposed {r['id']} \"{title}\": it waits for the human to accept it (beacon: accept {r['id']}). "
-            "Do not work on it until then; carry on with the open problems.")
+            "Do not work on it until then and do not mark it blocked (it already waits); carry on with the open "
+            "problems.")
 
 
 DECIDER_TRANSPORT = None   # tests inject a fake Messages API; None = the real one

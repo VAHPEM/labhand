@@ -115,7 +115,8 @@ def propose_problem(title: str, rationale: str, evidence_ids: list[int] | None =
     """A new problem of its own that you found while working (a second crash in another parser, a second
     payload stage, a separate component to analyse) — not a sub-step of an existing problem (use add_node for
     that). rationale: why it is separate and how you found it; evidence_ids: what shows it. It is open at once
-    and part of the run (unless the human set problem_approval=human: then it waits for them)."""
+    and part of the run (unless the human set problem_approval=human: then it waits for them; do not mark
+    it blocked while it waits, keep working on the other problems)."""
     return tools.propose_problem(title, rationale, evidence_ids=evidence_ids or None)
 
 
