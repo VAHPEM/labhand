@@ -48,7 +48,7 @@ def test_linux_ui_mcp_forwards_arguments(monkeypatch):
     mcp_server.linux_ui_tree("s-1", match="Save")
     assert seen["linux_ui_tree"] == (("s-1",), {"match": "Save", "limit": 250, "depth": 30,
                                                 "showing_only": True, "host": None,
-                                                "timeout": 45})
+                                                "timeout": 45, "summary": False})
     mcp_server.linux_ui_click("s-1", "#3", action="press")
     assert seen["linux_ui_click"] == (("s-1", "#3"), {"action": "press", "host": None,
                                                       "timeout": 45})

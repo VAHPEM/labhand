@@ -98,6 +98,17 @@ _UI_DEFAULT_ACTIONS = ("click", "press", "activate", "toggle")
 _UI_ACTIONS_SHOWN = 4
 _UI_NAME_MAX = 100
 _UI_TEXT_MAX = 80
+# summary view of linux_ui_tree (summary=True): which roles count as "interactive" there,
+# which of them yield to the rest when the cap cuts, the cap, and the role-count line
+_UI_SUMMARY_ROLES = ("push button", "button", "toggle button", "check box", "radio button",
+                     "combo box", "entry", "password text", "spin button", "slider", "link",
+                     "menu", "menu item", "check menu item", "radio menu item", "page tab",
+                     "list item", "tree item", "heading", "document web", "document frame",
+                     "dialog", "alert")
+_UI_SUMMARY_LATER = ("link", "menu item", "check menu item", "radio menu item", "list item",
+                     "tree item")
+_UI_SUMMARY_MAX = 60
+_UI_SUMMARY_ROLE_COUNTS = 12
 # role names of at-spi 2.5x (Atspi.role_get_name); the driver adds whatever the host's
 # Atspi knows, so this list only has to cover the common ones
 _UI_ROLES = ("alert", "application", "button", "push button", "toggle button", "check box",
@@ -237,24 +248,7 @@ def _ui_render(nodes, match=None, limit=250):
     `match` keeps the subtrees whose root's name or role contains it (case-insensitive),
     plus their ancestors for context; `limit` caps the lines and says how many were cut."""
     limit = max(1, int(limit))
-    if match:
-        m = str(match).casefold()
-        bypath = {tuple(r["path"]): i for i, r in enumerate(nodes)}
-        keep = set()
-        for i, r in enumerate(nodes):
-            if m in (r.get("name") or "").casefold() or m in (r.get("role") or "").casefold():
-                keep.add(i)
-                p = tuple(r["path"])
-                for k in range(1, len(p)):
-                    if p[:k] in bypath:
-                        keep.add(bypath[p[:k]])
-                j = i + 1
-                while j < len(nodes) and nodes[j]["d"] > r["d"]:
-                    keep.add(j)
-                    j += 1
-        order = sorted(keep)
-    else:
-        order = list(range(len(nodes)))
+    order = _ui_match_order(nodes, match)
     lines, ids = [], {}
     byp = {tuple(r["path"]): r for r in nodes}
     for i in order:
@@ -273,6 +267,152 @@ def _ui_render(nodes, match=None, limit=250):
     if cut > 0:
         lines.append("[... %d more lines not shown (limit=%d): narrow with match= or raise "
                      "limit]" % (cut, limit))
+    return "\n".join(lines), ids, len(order)
+
+
+def _ui_match_order(nodes, match):
+    """Indices of `nodes` that `match` keeps, in tree order: every element whose name or
+    role contains it (case-insensitive), its subtree and its ancestors. No match: all."""
+    if not match:
+        return list(range(len(nodes)))
+    m = str(match).casefold()
+    bypath = {tuple(r["path"]): i for i, r in enumerate(nodes)}
+    keep = set()
+    for i, r in enumerate(nodes):
+        if m in (r.get("name") or "").casefold() or m in (r.get("role") or "").casefold():
+            keep.add(i)
+            p = tuple(r["path"])
+            for k in range(1, len(p)):
+                if p[:k] in bypath:
+                    keep.add(bypath[p[:k]])
+            j = i + 1
+            while j < len(nodes) and nodes[j]["d"] > r["d"]:
+                keep.add(j)
+                j += 1
+    return sorted(keep)
+
+
+def _ui_summary(nodes, match=None, limit=_UI_SUMMARY_MAX):
+    """Records -> (text, ids, kept): a short orientation instead of the whole tree.
+
+    Prior art (named, ideas reused): Charlotte (github.com/ticktockbent/charlotte) answers
+    a page with landmarks, headings and interactive elements with ids, counts per region,
+    and full detail only on request; Playwright MCP's `browser_snapshot` narrows with
+    `target` / `depth` (here: `match` / `depth`, which apply to the summary too). So:
+    one line per app; per window (the app's children: frame / dialog / window) its line
+    with an `#id` and its element / interactive / heading counts; one line of counts per
+    role over the walked elements; then, under their window, the headings and the
+    interactive elements (_UI_SUMMARY_ROLES, or anything editable) that have a name, a
+    description or are editable, each as the full tree's `#id [role] 'name' (states)
+    actions=... text=...` line. At most `limit` element lines (cap _UI_SUMMARY_MAX):
+    headings, fields and buttons are kept before links / list, menu and tree items, the
+    printed ones stay in tree order, the cut ones are counted per role. Left out as noise
+    (measured on Firefox, 2026-11-21): a list / tree item whose first child is an element
+    named like it (`[list item] 'Donate' > [link] 'Donate'`: the link stays), and a
+    non-editable `text=` that is only U+FFFC (embedded-object placeholders).
+    ids: the same {"<n>": {path, role, name, showing, pn}} entries as _ui_render, so the
+    act tools resolve and verify a summary id exactly like a tree id."""
+    limit = max(1, min(int(limit), _UI_SUMMARY_MAX))
+    order = _ui_match_order(nodes, match)
+    byp = {tuple(r["path"]): r for r in nodes}
+    sel = [nodes[i] for i in order]
+
+    def wkey(r):                                           # the window an element is in
+        p = tuple(r["path"])
+        return p[:2] if len(p) >= 2 else None
+
+    def interesting(r):
+        if r.get("err") or r.get("d", 0) < 2:
+            return False
+        role = r.get("role") or ""
+        editable = "editable" in (r.get("states") or ())
+        if role not in _UI_SUMMARY_ROLES and not editable:
+            return False
+        return bool(editable or (r.get("name") or "").strip() or (r.get("desc") or "").strip())
+
+    def tier(r):
+        return 1 if (r.get("role") or "") in _UI_SUMMARY_LATER else 0
+
+    def wrapper(i, r):
+        # a list / tree item whose first child is an interesting element named like it
+        # (Firefox: [list item] 'Donate' > [link] 'Donate') says nothing the child does not
+        if (r.get("role") or "") not in ("list item", "tree item") or i + 1 >= len(sel):
+            return False
+        c = sel[i + 1]
+        cn, rn = (c.get("name") or "").strip(), (r.get("name") or "").strip()
+        return (c.get("d", 0) > r.get("d", 0) and bool(cn) and rn.startswith(cn)
+                and interesting(c))
+
+    cand = [r for i, r in enumerate(sel) if interesting(r) and not wrapper(i, r)]
+    cpaths = {tuple(r["path"]) for r in cand}
+    chosen = set()
+    for t in (0, 1):
+        for r in cand:
+            if len(chosen) >= limit:
+                break
+            if tier(r) == t:
+                chosen.add(tuple(r["path"]))
+    stats = {}
+    for r in sel:
+        w = wkey(r)
+        if w is None or tuple(r["path"]) == w:
+            continue
+        st = stats.setdefault(w, [0, 0, 0])
+        st[0] += 1
+        if tuple(r["path"]) in cpaths:
+            st[2 if (r.get("role") or "") == "heading" else 1] += 1
+    lines, ids = [], {}
+
+    def add(r, indent):
+        n = len(ids) + 1
+        ids[str(n)] = {"path": list(r["path"]), "role": r.get("role") or "",
+                       "name": (r.get("name") or "").strip(),
+                       "showing": "showing" in (r.get("states") or ())}
+        parent = byp.get(tuple(r["path"])[:-1]) if r.get("d", 0) > 0 else None
+        if parent is not None and not parent.get("err"):
+            ids[str(n)]["pn"] = int(parent.get("n") or 0)
+        t = r.get("text")
+        if t is not None and not t.replace("\ufffc", "").strip() and \
+                "editable" not in (r.get("states") or ()):
+            r = dict(r, text=None)        # only U+FFFC (embedded children): no information
+        lines.append(indent + _ui_line(r, n).lstrip())
+
+    counts = {}
+    for r in sel:
+        if r.get("d", 0) >= 1 and not r.get("err"):
+            k = r.get("role") or "?"
+            counts[k] = counts.get(k, 0) + 1
+    if counts:
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        txt = ", ".join("%d %s" % (c, k) for k, c in top[:_UI_SUMMARY_ROLE_COUNTS])
+        if len(top) > _UI_SUMMARY_ROLE_COUNTS:
+            txt += ", +%d other roles" % (len(top) - _UI_SUMMARY_ROLE_COUNTS)
+        lines.append("roles: " + txt)
+    for r in sel:
+        d = r.get("d", 0)
+        if d == 0:
+            if r.get("err"):
+                lines.append(_ui_line(r).lstrip())
+            else:
+                lines.append("app %r%s" % (_ui_clip((r.get("name") or "").strip(), 60),
+                                           ("  [%s]" % r["cut"]) if r.get("cut") else ""))
+        elif d == 1:
+            add(r, "  ")
+            st = stats.get(tuple(r["path"]), [0, 0, 0])
+            lines[-1] += "  -- %d elements, %d interactive, %d headings" % tuple(st)
+        elif tuple(r["path"]) in chosen:
+            add(r, "    ")
+    cut = [r for r in cand if tuple(r["path"]) not in chosen]
+    if cut:
+        per = {}
+        for r in cut:
+            k = r.get("role") or "?"
+            per[k] = per.get(k, 0) + 1
+        lines.append("[... %d more interactive elements / headings not shown (summary cap %d): "
+                     "%s - narrow with match=, or drop summary= for the full tree]"
+                     % (len(cut), limit, ", ".join(
+                         "%d %s" % (c, k) for k, c in sorted(per.items(),
+                                                             key=lambda kv: (-kv[1], kv[0])))))
     return "\n".join(lines), ids, len(order)
 
 
@@ -782,7 +922,11 @@ def op_tree():
     nodes, notes = _ui_collect(roots(), ACC, showing_only=showing, depth=int(A.get("depth", 30)),
                                max_nodes=int(A.get("max_nodes", 6000)), deadline=DEADLINE - 2)
     match = A.get("match")
-    text, ids, kept = _ui_render(nodes, match, int(A.get("limit", 250)))
+    summary = bool(A.get("summary"))
+    if summary:
+        text, ids, kept = _ui_summary(nodes, match, int(A.get("limit", _UI_SUMMARY_MAX)))
+    else:
+        text, ids, kept = _ui_render(nodes, match, int(A.get("limit", 250)))
     bypath = {tuple(r["path"]): r for r in nodes}
     for e in ids.values():  # description + extents of the printed elements, for _ui_same
         if time.time() > DEADLINE - 2:  # a hung app: the rest compare on role/name/parent
@@ -794,9 +938,10 @@ def op_tree():
     with IdsLock():
         save_ids({"ids": ids, "next": len(ids) + 1})
     napps = sum(1 for r in nodes if r["d"] == 0)
-    out("%s; %d app(s) on the session bus; %d elements walked (%s) in %.2f s; %d lines%s"
+    out("%s; %d app(s) on the session bus; %d elements walked (%s) in %.2f s; %d %s%s"
         % (app_status(), napps, len(nodes), "showing only" if showing else "all",
-           time.time() - t0, len(ids), (", match %r keeps %d" % (match, kept)) if match else ""))
+           time.time() - t0, len(ids), "ids in the summary" if summary else "lines",
+           (", match %r keeps %d" % (match, kept)) if match else ""))
     for n in notes:
         out("note: " + n)
     if not nodes:
@@ -931,11 +1076,13 @@ except Exception as e:
     done(4, "AT-SPI error: %s: %s" % (type(e).__name__, e))
 '''
 
-_PURE = (_ui_clip, _ui_states, _ui_line, _ui_collect, _ui_render, _ui_where,
+_PURE = (_ui_clip, _ui_states, _ui_line, _ui_collect, _ui_match_order, _ui_render,
+         _ui_summary, _ui_where,
          _ui_parse_target, _ui_find, _ui_choose_action, _ui_type_plan, _ui_type_verified,
          _ui_safe, _ui_same)
 _PURE_CONSTS = ("_UI_KEY_STATES", "_UI_DEFAULT_ACTIONS", "_UI_ACTIONS_SHOWN", "_UI_NAME_MAX",
-                "_UI_TEXT_MAX", "_UI_ROLES")
+                "_UI_TEXT_MAX", "_UI_ROLES", "_UI_SUMMARY_ROLES", "_UI_SUMMARY_LATER",
+                "_UI_SUMMARY_MAX", "_UI_SUMMARY_ROLE_COUNTS")
 
 
 def _driver_source(args):
@@ -1431,15 +1578,20 @@ def _drive(tool, session, args, host, timeout, default_timeout):
 
 @public_tool
 def linux_ui_tree(session, match=None, limit=250, depth=30, showing_only=True, host=None,
-                  timeout=45):
+                  timeout=45, summary=False):
     """The session's accessibility tree as text, one line per element: `#id [role] 'name'
     (key states) actions=... text='...'`. Only showing subtrees by default; closed menus are
     not walked; `match` keeps subtrees whose name/role contains it; `limit` caps the lines.
-    The ids are valid for linux_ui_click / linux_ui_type until the next tree of the session."""
+    The ids are valid for linux_ui_click / linux_ui_type until the next tree of the session.
+    summary=True: a short orientation instead (_ui_summary): the apps, each window with its
+    element counts, counts per role, and the named interactive elements and headings under
+    their window, at most min(limit, 60); its ids work exactly like a tree's."""
     tool = "linux_ui_tree"
     args = {"op": "tree", "match": (str(match) if match not in (None, "") else None),
             "limit": _int(limit, 250, lo=1, hi=5000), "depth": _int(depth, 30, lo=1, hi=200),
             "showing_only": bool(showing_only)}
+    if summary:
+        args["summary"] = True
     meta, err, text = _drive(tool, session, args, host, timeout, 45)
     if err:
         return err

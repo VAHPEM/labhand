@@ -258,14 +258,19 @@ def linux_ui_start(command: str, name: str | None = None, screen: str = "1280x80
 
 @mcp.tool(annotations=_observe("Read a linux_ui session's accessibility tree as text"))
 def linux_ui_tree(session: str, match: str | None = None, limit: int = 250, depth: int = 30,
-                  showing_only: bool = True, timeout: int = 45, host: str | None = None):
+                  showing_only: bool = True, summary: bool = False, timeout: int = 45,
+                  host: str | None = None):
     """The session's UI as text, one line per element: `#id [role] 'name' (states)
     actions=... text='...'`. Only showing elements by default (closed menus are not walked);
     `match` keeps subtrees whose name/role contains it; `limit` caps the lines. Prefer this
     over screenshots. The #ids are valid for linux_ui_click / linux_ui_type until the next
-    tree of the session."""
+    tree of the session. summary=true: a short orientation first (windows with element
+    counts, counts per role, the named buttons / fields / links / headings with #ids, at most
+    60): look there, then act or ask match= for one subtree; a big app's full tree can cost
+    more than a screenshot."""
     return _emit(linux_ui.linux_ui_tree(session, match=match, limit=limit, depth=depth,
-                                        showing_only=showing_only, host=host, timeout=timeout))
+                                        showing_only=showing_only, host=host, timeout=timeout,
+                                        summary=summary))
 
 
 @mcp.tool(annotations=_act("Click / activate an element in a linux_ui session"))

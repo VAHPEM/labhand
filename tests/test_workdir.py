@@ -61,7 +61,8 @@ def test_utm_job_listing_uses_the_workdir(wd, monkeypatch):
 
 def test_read_file_sftp_path_is_rooted_at_the_workdir(wd, monkeypatch):
     got = []
-    monkeypatch.setattr(remote, "read_bytes", lambda p, host=None: got.append(p) or b"hi")
+    monkeypatch.setattr(shell, "_sftp_read_window",
+                        lambda p, o, n, host=None: got.append(p) or (b"hi", 2))
     assert shell._read_file_sftp("a.txt", 0, 10, "windows").ok
     assert shell._read_file_sftp("lab/work/b.txt", 0, 10, "windows").ok
     assert got == ["lab/work/a.txt", "lab/work/b.txt"]

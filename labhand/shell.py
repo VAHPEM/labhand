@@ -8,9 +8,14 @@ from .output import _clamp_page, SCRATCH_RE
 from .safety import _security_block
 
 
-def _read_file_sftp(path, offset, length, host):
-    """read_file for hosts whose default shell is not bash (windows/cmd.exe)."""
-    length, cap_note = _clamp_page(length)
+def _read_file_sftp(path, offset, length, host, cap_note=None):
+    """read_file for hosts whose default shell is not bash (windows/cmd.exe).
+    `cap_note`: the note of a clamp the caller already did (_read_file_one). Before
+    2026-11-21 the length arrived clamped and was clamped again here, which found nothing
+    to cap and dropped the caller's note: a windows page asked for 10**7 bytes came back
+    capped with no "continue from the offset" hint, while linux said it."""
+    if cap_note is None:
+        length, cap_note = _clamp_page(length)
     # MEASURED ch8 run 5 (s49/s55): win_frida advertised its log at "samples/_frida_log.txt"
     # and the Brain read exactly that path, but this prepended ANOTHER "samples/" ->
     # "samples/samples/_frida_log.txt", which does not exist on Windows (Kali is rescued
@@ -22,40 +27,82 @@ def _read_file_sftp(path, offset, length, host):
     else:
         p = f"{_wd()}/{path}"
     try:
-        data = remote.read_bytes(p, host=host)
+        s, total = _sftp_read_window(p, offset, length, host)
     except IOError:
         return VMResult(False, f"read_file: {path} does not exist on {host} "
                                  "(nothing was saved there yet).")
-    s = data[offset:offset + length]
     body = s.decode("utf-8", "replace")
     end = offset + len(s)
     flag = _find_match(body)
-    if not s and offset >= len(data):
+    if not s and offset >= total:
         # parity with the kali path: an empty but "successful" page past EOF looked
         # like a stall the Brain had to diagnose for itself.
         return VMResult(False, f"read_file: offset {offset} is at/after the end of "
-                                 f"{path} (total {len(data)} bytes) - you already have "
+                                 f"{path} (total {total} bytes) - you already have "
                                  "all of it.")
-    return VMResult(True, f"read {path} bytes {offset}..{end} (total {len(data)}){cap_note}",
-                      detail=f"[{path} {offset}..{end}/{len(data)}]\n" + body,
+    return VMResult(True, f"read {path} bytes {offset}..{end} (total {total}){cap_note}",
+                      detail=f"[{path} {offset}..{end}/{total}]\n" + body,
                       known=[f"read_file {path}[{offset}:{end}]"], match=flag)
+
+
+def _window(offset, length, total):
+    """(start, count) of the bytes `data[offset:offset+length]` would give for a file of
+    `total` bytes - the exact Python slice semantics the whole-file read had (negative
+    offsets included), so a page by seek returns the same bytes."""
+    start, stop, _ = slice(offset, offset + length).indices(total)
+    return start, max(0, stop - start)
+
+
+def _sftp_read_window(p, offset, length, host):
+    """-> (data[offset:offset+length], total size) of remote file `p`, reading only that
+    window over SFTP (stat + seek + bounded read). Before 2026-11-21 every page read the
+    WHOLE file (remote.read_bytes) and sliced it here: paging near the end of a 200 MB
+    file moved 200 MB per page. A server that reports no size falls back to the whole
+    read. IOError (missing file, a directory) propagates to the caller."""
+    def _op(sftp):
+        with sftp.open(p, "rb") as f:
+            total = f.stat().st_size
+            if total is None:                                   # no size: old behaviour
+                data = f.read()
+                return data[offset:offset + length], len(data)
+            start, count = _window(offset, length, total)
+            if count <= 0:
+                return b"", total
+            f.seek(start)
+            return f.read(count), total
+    return remote._sftp_op(host, _op)
 
 
 def _read_file_one(path, offset=0, length=SLICE, host=None):
     offset = int(offset or 0)
     length, cap_note = _clamp_page(length)
     if remote.is_windows(host):
-        return _read_file_sftp(path, offset, length, host)
+        return _read_file_sftp(path, offset, length, host, cap_note)
     # base64, NOT raw bytes: ssh_exec decodes the channel with errors="replace",
     # so every non-ASCII byte used to collapse into one U+FFFD character and
     # `offset + len(body)` counted CHARACTERS while the caller pages by BYTES -
     # each page of a binary blob silently skipped data. base64 is ASCII-safe and
     # lets us recover the exact byte count.
+    # Only the window is read (fstat + seek + bounded read; 2026-11-21): the whole-file
+    # read moved a 200 MB file through python3 for every 4 KB page. The window is the
+    # exact slice d[offset:offset+length] the old read took (slice.indices). A file that
+    # is not regular (/proc, a FIFO, a device) has no meaningful st_size and is still read
+    # whole, as before.
     py = (
-        "import sys,base64;"
-        f"d=open({path!r},'rb').read();"
-        f"s=d[{offset}:{offset+length}];"
-        "sys.stdout.write(repr(len(d))+'|'+base64.b64encode(s).decode())"
+        "import sys,os,stat,base64\n"
+        f"f=open({path!r},'rb')\n"
+        "st=os.fstat(f.fileno())\n"
+        "if stat.S_ISREG(st.st_mode):\n"
+        " n=st.st_size\n"
+        f" a,b,_=slice({offset},{offset + length}).indices(n)\n"
+        " f.seek(a)\n"
+        " s=f.read(b-a) if b>a else b''\n"
+        "else:\n"
+        " d=f.read()\n"
+        " n=len(d)\n"
+        f" s=d[{offset}:{offset + length}]\n"
+        "f.close()\n"
+        "sys.stdout.write(repr(n)+'|'+base64.b64encode(s).decode())"
     )
     out, err = remote.ssh_exec(
         f"cd {_wd()} 2>/dev/null; python3 -c {shlex.quote(py)}", host=host, read_timeout=40,
