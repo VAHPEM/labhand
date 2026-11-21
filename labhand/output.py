@@ -99,14 +99,14 @@ def _spill(host, text, stem="out"):
         read that path back and silently got the OTHER command's output. ch6 run 2
         step 29 did exactly this: its own note says it was fetching the sed 869-1140
         output, and it read step 28's instead. No error, no warning, wrong data.
-      * win_windows / win_gui_run / pdf_pages just did text[:SLICE] - everything past
+      * win_windows / win_gui_run / a former PDF tool just did text[:SLICE] - everything past
         4000 characters was gone with no way to ask for it.
 
     Returns (inline_text, saved_path_or_None); the name is unique to THIS call, also
     across processes and threads: `_{stem}_{time_ns}_{pid}_{rand8}.txt` (see
     `_spill_name`), e.g. `samples/_cmd_out_1763650000123456789_4242_9f3a1c0e.txt`.
     """
-    # SLICE (4000) is the default PAGE size for peek/read_file; it is NOT the size of
+    # SLICE (4000) is the default PAGE size for read_file; it is NOT the size of
     # what one turn can SHOW. That is config.OBS_CAP_NEWEST (12000). head + marker +
     # tail must stay under it, or render_state trims the result again on its way into
     # the prompt.
@@ -142,7 +142,7 @@ def _save_to_host(host, name, data):
     cmd.exe has no printf/base64). Measured 2026-09-22 (ch5 ntfsm run 7/8): a 403KB
     Ghidra function-list -> 537KB of base64 crammed into one exec_command() call
     overflows the SSH channel itself (paramiko raises EOFError, not a normal shell
-    error) - silently swallowed by the except below, so pe_overview reported "full
+    error) - silently swallowed by the except below, so a former PE-overview tool reported "full
     list -> inline above" as if nothing were wrong, when the full list was in fact
     NEVER saved anywhere and only the first SLICE chars were ever visible to the
     Brain. write_remote() (SFTP) has no such command-line-size limit and already

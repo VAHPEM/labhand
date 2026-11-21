@@ -258,9 +258,14 @@ The server registers as `labhand`. See `labhand/mcp_server.py`.
 
 ## Map of the package
 
-`labhand/`: `hosts.py` (the host inventory), `remote.py` (SSH/SFTP pool), `shell.py` (run/read), `windows.py`,
-`linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `images.py`, `safety.py`, `_result.py` (`VMResult`,
-`set_matcher`), `config.py`, `mcp_server.py`.
+`labhand/`: `hosts.py` (the host inventory), `remote.py` (SSH/SFTP pool), `shell.py` (run/read), `windows.py`
+(facade: re-exports every Windows tool and helper, same objects, so `labhand.windows.<name>` keeps
+working) over `windows_desktop.py` (`win_windows`, `win_screenshot`, `win_gui_run`), `windows_ui.py`
+(`win_ui_tree`, `win_ui_click`, `win_ui_type`, `win_key`, `win_ui_seq`), `windows_frida.py` (`win_frida`)
+and `_windows_common.py` (shared helpers: `_session1`, `_sync_to_windows`, screenshot snippet; the tool
+modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<name>`, not the facade;
+`tests/test_windows_split.py`), `linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `utm.py` (UTM power, disposable sessions), `images.py`, `output.py` (per-call spill files),
+`safety.py`, `_result.py` (`VMResult`, `set_matcher`), `config.py`, `mcp_server.py`.
 
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,
 hand-edited markdown (`binary-analysis`: the analysis discipline R1-R10 and technique

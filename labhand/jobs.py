@@ -8,7 +8,7 @@ from .safety import _security_block
 
 
 # --- Long jobs: work that outlives one tool call ------------------------------------
-# Every other tool here is synchronous and capped by `timeout` (run_cmd 20s, author_and_run
+# Every other tool here is synchronous and capped by `timeout` (run_cmd 20s, run_script
 # 20s, run_in_session1 60s). That ceiling is fine for a solver and fatal for a batch:
 # ch9-scale work (thousands of files, each unpacked and analysed) cannot finish inside
 # any of them, and raising the cap would just block the whole loop on one call while the

@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from labhand import remote, windows
+from labhand import _windows_common, remote, windows
 from test_frida_timeout_tree import Lab  # noqa: F401  (the fake VM)
 
 STAGES = ("FRIDA_VERSION=17.18.0\nFRIDA_PYTHON=win-amd64 py\nMODE=spawn pid=2516 program=x\n"
@@ -37,7 +37,7 @@ def _desktop(lab, monkeypatch, staged, result):
         if staged is not None and "stage_path" in cfg:
             lab.files[cfg["stage_path"].rsplit("\\", 1)[-1]] = staged
         return result
-    monkeypatch.setattr(windows, "_session1", session1)
+    monkeypatch.setattr(_windows_common, "_session1", session1)
     return seen
 
 

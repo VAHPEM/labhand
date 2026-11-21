@@ -14,7 +14,7 @@ import re
 
 import pytest
 
-from labhand import remote, windows
+from labhand import _windows_common, remote, windows
 from test_frida_timeout_tree import Lab, PY  # noqa: F401  (Lab: the fake VM)
 
 ARM = "C:\\Users\\lab\\py314arm\\python.exe"
@@ -88,7 +88,7 @@ def test_frida_arm64_explicit_path_and_bad_paths(lab):
 def test_frida_arm64_desktop_path_uses_it_too(lab, monkeypatch):
     monkeypatch.setenv("WINDOWS_PYTHON_ARM64", ARM)
     bodies = []
-    monkeypatch.setattr(windows, "_session1",
+    monkeypatch.setattr(_windows_common, "_session1",
                         lambda host, body, **kw: (bodies.append(body), (DONE, False))[1])
     r = windows.win_frida("send(1)", program="C:\\Windows\\System32\\notepad.exe",
                           desktop=True, host="windows", python="arm64")

@@ -150,7 +150,7 @@ def read_file(path, offset=0, length=SLICE, host=None, pinned_docs=()):
     if err:
         return err
     host = h.name
-    # Same pinned-doc guard as peek: the VM copy (samples/_analysis/FINDINGS.md) is the
+    # Pinned-doc guard (read_file's own): the VM copy (samples/_analysis/FINDINGS.md) is the
     # same text the Brain already has whole in context (ch8 run 15 s56/s57 read it so).
     _p = str(path).replace("\\", "/")
     for _nm in pinned_docs:

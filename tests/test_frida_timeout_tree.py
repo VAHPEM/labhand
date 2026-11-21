@@ -16,7 +16,7 @@ import re
 
 import pytest
 
-from labhand import remote, windows
+from labhand import _windows_common, remote, windows
 
 WINHOME = "C:\\Users\\test"
 WINS = WINHOME + "\\" + remote._wdw()
@@ -35,7 +35,7 @@ class Lab:
         monkeypatch.setattr(remote, "read_bytes", self._read)
         monkeypatch.setattr(remote, "remove_quiet", self._remove)
         monkeypatch.setattr(remote, "ssh_exec", self._ssh)
-        monkeypatch.setattr(windows, "_sync_to_windows", lambda p, h: (True, ""))
+        monkeypatch.setattr(_windows_common, "_sync_to_windows", lambda p, h: (True, ""))
 
     def _write(self, path, content, host=None):
         self.files[path.rsplit("/", 1)[-1]] = content

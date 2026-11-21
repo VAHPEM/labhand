@@ -10,7 +10,7 @@ it reads the screen bounds. VM-free: the session-1 body is captured, nothing is 
 """
 import re
 
-from labhand import windows
+from labhand import _windows_common, windows
 
 
 def _capture_bodies(monkeypatch):
@@ -21,11 +21,11 @@ def _capture_bodies(monkeypatch):
         m = re.search(r"(_lh_screen_[A-Za-z0-9_]+\.png)", ps_body)
         return f"SCREEN 2640x1650 -> {m.group(1) if m else 'x.png'}", False
 
-    monkeypatch.setattr(windows, "_session1", fake_session1)
-    monkeypatch.setattr(windows, "_win_shot_image",
+    monkeypatch.setattr(_windows_common, "_session1", fake_session1)
+    monkeypatch.setattr(_windows_common, "_win_shot_image",
                         lambda label, host, shot: ({"media_type": "image/png", "data": ""},
                                                    f"screenshot of {label}"))
-    monkeypatch.setattr(windows, "_sync_to_windows", lambda p, h: (True, ""))
+    monkeypatch.setattr(_windows_common, "_sync_to_windows", lambda p, h: (True, ""))
     monkeypatch.setattr(windows.remote, "remove_quiet", lambda names, host=None: None)
     return bodies
 
