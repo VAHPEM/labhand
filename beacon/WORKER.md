@@ -27,7 +27,8 @@ shows the ledger). When it is:
   it. The run's `problem_approval` setting decides what happens next: with
   `problem_approval=auto` it is open at once and part of the run; with `problem_approval=human`
   it is `proposed` and waits for the human or the orchestrator to accept it (`ledger_view`
-  shows it as WAITING FOR APPROVAL): do not work on it yet, keep working on the other
+  shows it as WAITING FOR APPROVAL): do not work on it yet, and do not mark it `blocked`
+  either (it already waits; accepting it makes it `todo`): keep working on the other
   problems meanwhile. A sub-step of an existing problem is a solution or an approach
   (`add_node`), never a problem. A rejected proposal shows as REJECTED with the reason: do not
   propose it again under another name; if new evidence changes the case, say so in an existing

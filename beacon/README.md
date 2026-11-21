@@ -247,7 +247,7 @@ Type to beacon in the same chat box (the UserPromptSubmit hook reads it before C
 | `beacon: reopen P1.A2 [note]` | reopen a closed node |
 | `beacon: abandon P2 <why>` | drop a problem or node |
 | `beacon: pick P1.A3` | choose which approach goes next, over Claude's order ("★ your pick" on the graph) |
-| `beacon: accept P4` / `beacon: reject P4 <why>` | a problem Claude proposed joins the run / is turned down |
+| `beacon: accept P4` / `beacon: reject P4 <why>` | a problem Claude proposed joins the run (`todo`, even if Claude marked it `blocked` while it waited) / is turned down |
 | `beacon: lighthouse [note]` | a lighthouse review at Claude's next stop, with your note; outside the lighthouse budget (it is your call) |
 | **Steer** | |
 | `beacon: pause` | beacon lets every stop through and pushes nothing (not sent to Claude) |
