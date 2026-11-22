@@ -358,7 +358,7 @@ def win_frida(script, program=None, args="", pid=None, wait=8, kill=True,
         )
         try:
             _lout, _lt = _wc._session1(host, _ps, timeout=int(launch_wait) + 40,
-                                                task="labhand_frida_launch")
+                                                task="frida_launch")
         except Exception as _e:  # noqa: BLE001
             return VMResult(False, f"win_frida(launch): launch step failed: "
                                      f"{_e.__class__.__name__}: {_e}")
@@ -417,9 +417,12 @@ def win_frida(script, program=None, args="", pid=None, wait=8, kill=True,
     # name as argv[1], the config carries the others) and removed after the call: fixed
     # names let two labhand processes hook with each other's script (found 2026-11-20).
     tok = remote.scratch_token()
-    js_name, cfg_name = f"_lh_frida_js_{tok}.js", f"_lh_frida_cfg_{tok}.json"
-    drv_name, drive_name = f"_lh_frida_drv_{tok}.py", f"_lh_frida_drive_{tok}.ps1"
-    log_name, stage_name = f"_lh_frida_log_{tok}.txt", f"_lh_frida_stage_{tok}.txt"
+    pre = remote.scratch_prefix()           # LABHAND_SCRATCH_PREFIX (default `_lh_`)
+    js_name, cfg_name = f"{pre}frida_js_{tok}.js", f"{pre}frida_cfg_{tok}.json"
+    drv_name, drive_name = f"{pre}frida_drv_{tok}.py", f"{pre}frida_drive_{tok}.ps1"
+    log_name, stage_name = f"{pre}frida_log_{tok}.txt", f"{pre}frida_stage_{tok}.txt"
+    from .output import own_names           # owned: left out of a new-file report
+    own_names([js_name, cfg_name, drv_name, drive_name, log_name, stage_name])
     try:
         return _win_frida_run(host, script, program, pid, prog, arglist, wait, kill,
                               desktop, max_lines, timeout, drive_names, drive_window,
@@ -559,7 +562,7 @@ def _win_frida_run(host, script, program, pid, prog, arglist, wait, kill, deskto
     if desktop:
         text, timed_out = _wc._session1(host, 
             '& "' + python + '" "' + drv + '" "' + cfg_name + '" 2>&1',
-            timeout=int(timeout), task="labhand_frida")
+            timeout=int(timeout), task="frida")
         if timed_out and stage_name:
             text = _frida_staged(host, text, stage_name)
     else:

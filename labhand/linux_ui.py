@@ -52,7 +52,24 @@ from .safety import _security_block
 from .images import _prepare_image
 
 # --- constants ------------------------------------------------------------------------
-SESSION_PREFIX = "_lh_ui_"             # session dir = <workdir>/_lh_ui_<session>/
+SESSION_PREFIX = "_lh_ui_"             # session dir = <workdir>/<scratch prefix>ui_<session>/
+#                                        (this is the default; session_prefix() is the live one)
+
+
+def session_prefix():
+    """`<scratch prefix>ui_` (LABHAND_SCRATCH_PREFIX, default `_lh_` -> `_lh_ui_`)."""
+    from .output import scratch_prefix
+    return scratch_prefix() + "ui_"
+
+
+def _session_glob_vars():
+    """Bash assignments the shared functions read: __LH_UIG = the glob of a session dir's
+    prefix (the literal prefix, or with LABHAND_SCRATCH_PREFIX=random the whole random class,
+    so a session another labhand process started under its own draw is still found) and
+    __LH_UICUT = the length of `<prefix>ui_` (the session name starts after it)."""
+    from .output import scratch_prefix, scratch_prefix_glob
+    return (f"__LH_UIG={shlex.quote(scratch_prefix_glob())}; "
+            f"__LH_UICUT={len(scratch_prefix()) + 3}\n")
 SESSION_ENV = "LABHAND_UI_SESSION"     # marker every process of a session carries
 ATK_WRAPPER_JAR = "/usr/share/java/java-atk-wrapper.jar"
 _SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1146,9 +1163,9 @@ __lh_rmdir() {
   rm -rf --one-file-system -- "$1"
 }
 __lh_names() {
-  for __d in "$WD"/_lh_ui_*/; do
+  for __d in "$WD"/${__LH_UIG:-_lh_}ui_*/; do
     [ -d "$__d" ] || continue
-    __d=${__d%/}; echo "__LH_LIVE=${__d##*/_lh_ui_}"
+    __d=${__d%/}; __d=${__d##*/}; __k=${__LH_UICUT:-7}; echo "__LH_LIVE=${__d:$__k}"
   done
 }
 __lh_super() {
@@ -1250,7 +1267,17 @@ def _b64(s):
 
 
 def _session_dir_expr(session):
-    return f'N={shlex.quote(session)}; D="$WD/{SESSION_PREFIX}$N"\n'
+    from .output import scratch_prefix_random
+    expr = f'N={shlex.quote(session)}; D="$WD/{session_prefix()}$N"\n'
+    if scratch_prefix_random():
+        # this process's own dir always wins (review F2: a dir of the same session under
+        # another prefix of the class, planted by the app or left by another process, must
+        # not be picked over it); only when it does not exist, a session another labhand
+        # process (another draw) started is looked up across the random class (a start then
+        # finds it taken)
+        expr += ('[ -d "$D" ] || for __c in "$WD"/${__LH_UIG:-_lh_}ui_"$N"; do '
+                 '[ -d "$__c" ] && { D=$__c; break; }; done\n')
+    return expr
 
 
 def _start_body(session, command, screen, max_seconds, wait, driver, meta,
@@ -1341,15 +1368,15 @@ __lh_stop_dir "$N" "$D"
 
 
 _LIST_BODY = r'''now=$(date +%s)
-for d in "$WD"/_lh_ui_*/; do
+for d in "$WD"/${__LH_UIG:-_lh_}ui_*/; do
   [ -d "$d" ] || continue
-  d=${d%/}; n=${d##*/_lh_ui_}
+  d=${d%/}; n=${d##*/}; k=${__LH_UICUT:-7}; n=${n:$k}
   echo "__LH_SESS=$n procs=$(__lh_marked "$n" | wc -l | tr -d ' ') started=$(cat "$d/started" 2>/dev/null) now=$now"
   echo "__LH_META=$(head -c 2000 "$d/meta.json" 2>/dev/null | tr -d '\n')"
 done
 grep -azoHE '^LABHAND_UI_SESSION=[A-Za-z0-9._-]+' /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' \
   | sed -n 's#^/proc/\([0-9]*\)/environ:LABHAND_UI_SESSION=\(.*\)$#\2 \1#p' \
-  | while read -r n p; do [ -d "$WD/_lh_ui_$n" ] || echo "__LH_ORPHAN=$n pid=$p"; done
+  | while read -r n p; do set -- "$WD"/${__LH_UIG:-_lh_}ui_"$n"; [ -d "$1" ] || echo "__LH_ORPHAN=$n pid=$p"; done
 exit 0
 '''
 
@@ -1362,7 +1389,7 @@ def _wrap(body, timeout):
     """`body` in the host workdir ($WD = its absolute path), with the shared functions, under
     a real tree-killing timeout; the exit code comes back as the last __LH_RC= line."""
     inner = (f"mkdir -p {_wd()} 2>/dev/null; cd {_wd()} || exit 9\nWD=$(pwd)\n"
-             + _BASH_FUNCS + body)
+             + _session_glob_vars() + _BASH_FUNCS + body)
     return f"timeout -k 5 {int(timeout)} bash -c {shlex.quote(inner)}; echo __LH_RC=$?"
 
 

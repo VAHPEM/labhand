@@ -930,7 +930,9 @@ def test_linux_ui_stop_without_session_lists(fake_host):
     assert r.ok and r.summary == "linux_ui sessions on kali: 1"
     assert "mp-1: 12 processes, ends in 20 min; command: 'mousepad --disable-server'" in r.detail
     assert "ORPHAN process (session dir gone): gone-1 pid=202" in r.detail
-    assert "_lh_ui_*" in fake_host["exec"][0] and STOP_CALL not in fake_host["exec"][0]
+    sent = fake_host["exec"][0]
+    # the session dirs are globbed as <scratch prefix>ui_* (default prefix `_lh_`)
+    assert "__LH_UIG=_lh_;" in sent and "ui_*/" in sent and STOP_CALL not in sent
 
 
 def test_linux_ui_screenshot_reads_and_removes_its_scratch_file(fake_host, monkeypatch):

@@ -334,6 +334,13 @@ def scratch_name(stem, ext=""):
     return _sn(stem, ext)
 
 
+def scratch_prefix():
+    """The live scratch prefix (labhand.output.scratch_prefix: LABHAND_SCRATCH_PREFIX,
+    default `_lh_`, `random` = a per-process random `_xx_`), for names built from a token."""
+    from .output import scratch_prefix as _sp
+    return _sp()
+
+
 def scratch_token():
     """The per-call token alone (`<time_ns>_<pid>_<rand8>`), for a set of names (or a
     scheduled task name) that belong to one call."""
@@ -361,6 +368,12 @@ def remove_quiet(names, host=None):
         _sftp_op(host, _op, quick=True)
     except Exception:  # noqa: BLE001 - cleanup must never turn a result into an exception
         pass
+    finally:
+        try:   # the names stay owned only for a grace period now (review F4)
+            from .output import release_names
+            release_names(names)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class DownloadError(Exception):
@@ -567,7 +580,7 @@ def win_samples(host=None):
 
 # Every file of one session-1 call is per-call (`_lh_guitask_<token>.ps1`,
 # `_lh_guidrv_<token>.ps1`, `_lh_guiout_<token>.txt`, `_lh_guidone_<token>.txt`) and so is
-# the scheduled task (`<task>_<token>`): with fixed names two labhand processes driving one
+# the scheduled task (`<prefix><task>_<token>`, session1_task_name): with fixed names two labhand processes driving one
 # desktop overwrote each other's task body and read each other's output (found 2026-11-20).
 # The names are letters, digits and `._-` only; they are formatted into the PowerShell as
 # double-quoted literals (no `$`, backtick or quote can occur in them).
@@ -600,20 +613,46 @@ $out | Out-File -FilePath "$S\\{out}" -Encoding utf8
 """
 
 
-def run_in_session1(ps_body, timeout=60, task="labhand_gui", host=None):
+def session1_task_name(task, tok):
+    """The scheduled task's name for one session-1 call: `<lead><stem>_<token>`.
+
+    With LABHAND_SCRATCH_PREFIX unset the lead is `labhand_`, exactly the name every
+    earlier version gave the task (`labhand_uitree_<token>`; review F3: a user who did not
+    opt in keeps the names a Task Scheduler filter or a manual cleanup expects). With the
+    variable set, the lead is the scratch prefix, so the name no longer carries the literal
+    word `labhand` (A14, docs/LAB-FINGERPRINTS.md §7: a sample in session 1 that lists the
+    scheduled tasks would see it). `task` is the stem (`gui`, `uitree`, ...); a legacy
+    `labhand_<stem>` has its `labhand_` dropped. Only letters, digits, `_-` survive (a `.`
+    of the prefix becomes `_`)."""
+    stem = str(task or "gui")
+    if stem.lower().startswith("labhand_"):
+        stem = stem[len("labhand_"):]
+    stem = stem or "gui"
+    if os.environ.get("LABHAND_SCRATCH_PREFIX", "").strip():
+        lead = scratch_prefix()
+    else:
+        lead = "labhand_"
+    return re.sub(r"[^A-Za-z0-9_-]", "_", lead + stem) + "_" + tok
+
+
+def run_in_session1(ps_body, timeout=60, task="gui", host=None):
     """Run a PowerShell body on the Windows INTERACTIVE desktop; return (text, timed_out).
 
     The body may use $S for the samples dir; whatever it Write-Output's comes back.
     `host`: a windows host of the inventory (default: the first one). `task` is the
-    scheduled task's name prefix; the real name gets the per-call token appended.
-    Every per-call file is removed afterwards and the task is deleted, on every path.
+    scheduled task's name stem; the real name is `session1_task_name(task, token)`
+    (`<prefix><stem>_<token>`). Every per-call file is removed afterwards and the task
+    is deleted, on every path.
     """
     host = hosts.get(host, "windows").name
     samples = win_samples(host)
     tok = scratch_token()                          # time_ns_pid_rand of this call
-    taskfile, drvfile = f"_lh_guitask_{tok}.ps1", f"_lh_guidrv_{tok}.ps1"
-    outfile, donefile = f"_lh_guiout_{tok}.txt", f"_lh_guidone_{tok}.txt"
-    task = re.sub(r"[^A-Za-z0-9_-]", "_", str(task or "labhand_gui")) + "_" + tok
+    pre = scratch_prefix()
+    taskfile, drvfile = f"{pre}guitask_{tok}.ps1", f"{pre}guidrv_{tok}.ps1"
+    outfile, donefile = f"{pre}guiout_{tok}.txt", f"{pre}guidone_{tok}.txt"
+    from .output import own_names
+    own_names([taskfile, drvfile, outfile, donefile])
+    task = session1_task_name(task, tok)
     ended = False
     try:
         ssh_exec('if not exist "' + samples + '" mkdir "' + samples + '"',

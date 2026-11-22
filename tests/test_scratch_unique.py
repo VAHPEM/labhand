@@ -22,14 +22,23 @@ import sys
 
 import pytest
 
-from labhand import images, linux, remote, shell, windows
+from labhand import images, linux, output, remote, shell, windows
 
 WD = remote._wd()
 WINHOME = "C:\\Users\\test"
 WINS = WINHOME + "\\" + remote._wdw()
-# one scratch name: _lh_<stem>_<time_ns>_<pid>_<rand8>[.ext]
-SCRATCH = re.compile(r"_lh_[A-Za-z0-9._-]*?_\d{10,}_\d+_[0-9a-f]{8}(?:\.[A-Za-z0-9]+)?")
+# one scratch name: <prefix><stem>_<time_ns>_<pid>_<rand8>[.ext]; the prefix is `_lh_` unless
+# LABHAND_SCRATCH_PREFIX is set (test_mast_fingerprint.py re-runs this module under `_zz_` and
+# `random`, so every name below must follow the live prefix).
+P = output.scratch_prefix_re()
+SCRATCH = re.compile(P + r"[A-Za-z0-9._-]*?_\d{10,}_\d+_[0-9a-f]{8}(?:\.[A-Za-z0-9]+)?")
+# with a prefix set, labhand must not write or send the default `_lh_` anywhere (the bash
+# function names `__lh_*` inside generated scripts are not file names: not matched)
+DEFAULT_LEFT = re.compile(r"(?<![A-Za-z0-9_])_lh_")
 TOKEN = re.compile(r"\d{10,}_\d+_[0-9a-f]{8}")
+# the session-1 scheduled task's lead: `labhand_` with LABHAND_SCRATCH_PREFIX unset (the names
+# earlier versions used, review F3), else the scratch prefix (no literal `labhand`)
+TASK_LEAD = P if os.environ.get("LABHAND_SCRATCH_PREFIX", "").strip() else "labhand_"
 
 
 # ----------------------------------------------------------------------------- fakes
@@ -111,7 +120,13 @@ class Lab:
 
 @pytest.fixture
 def lab(monkeypatch):
-    return Lab(monkeypatch)
+    lab = Lab(monkeypatch)
+    yield lab
+    if os.environ.get("LABHAND_SCRATCH_PREFIX", "").strip():
+        sent = [c for _, c in lab.cmds] + [p for fs in lab.fs.values() for p in fs.written]
+        sent += [b.decode("utf-8", "replace") for fs in lab.fs.values() for b in fs.files.values()]
+        left = [x[:200] for x in sent if DEFAULT_LEFT.search(x)]
+        assert left == [], "default scratch prefix still used: %r" % left[:3]
 
 
 def _names(text):
@@ -129,7 +144,7 @@ def test_scratch_unique_name_helper_shape_and_uniqueness():
     for n in list(names)[:50]:
         assert SCRATCH.fullmatch(n), n
         assert re.fullmatch(r"[A-Za-z0-9._-]+", n)      # no quoting needed anywhere
-    assert remote.scratch_name("a/b c;$(x)", "p y").startswith("_lh_a_b_c___x_")
+    assert re.match(P + "a_b_c___x_", remote.scratch_name("a/b c;$(x)", "p y"))
     assert TOKEN.fullmatch(remote.scratch_token())
 
 
@@ -285,10 +300,10 @@ def test_scratch_unique_linux_gdb(lab):
     seen = []
 
     def respond(host, cmd):
-        run = re.search(r"-x '?(_lh_gdbrun_[^ ']+)", cmd).group(1)
+        run = re.search(rf"-x '?({P}gdbrun_[^ ']+)", cmd).group(1)
         body = fs.text(run)
         # the prelude opens the per-call user script by its real name
-        user = re.search(r"with open\('(_lh_gdbuser_[^']+)', 'r'\)", body).group(1)
+        user = re.search(rf"with open\('({P}gdbuser_[^']+)', 'r'\)", body).group(1)
         seen.append((run, user, fs.text(user)))
         return "hello\n__GDB_RC=0", ""
     lab.respond = respond
@@ -339,12 +354,12 @@ def _session1(lab, out_text="SCREEN 10x10 -> x"):
         drv_name = drv[len(WINS) + 1:]
         body = fs.text(drv_name)
         task = re.search(r'\$T = "([^"]+)"', body).group(1)
-        taskfile = re.search(r"-File \$S\\(_lh_guitask_\S+\.ps1)", body).group(1)
-        out = re.search(r'\$OUT = "\$S\\(_lh_guiout_[^"]+)"', body).group(1)
-        done = re.search(r'\$DONE = "\$S\\(_lh_guidone_[^"]+)"', body).group(1)
+        taskfile = re.search(rf"-File \$S\\({P}guitask_\S+\.ps1)", body).group(1)
+        out = re.search(rf'\$OUT = "\$S\\({P}guiout_[^"]+)"', body).group(1)
+        done = re.search(rf'\$DONE = "\$S\\({P}guidone_[^"]+)"', body).group(1)
         tbody = fs.text(taskfile)
         assert f"$S\\{out}" in tbody and f"$S\\{done}" in tbody
-        shot = re.search(r'Save\("\$S\\(_lh_screen_[^"]+)"', tbody)
+        shot = re.search(rf'Save\("\$S\\({P}screen_[^"]+)"', tbody)
         if shot:
             fs.files[f"{WD}/{shot.group(1)}"] = b"png?"
         fs.files[f"{WD}/{out}"] = b"out"                      # what the task left
@@ -364,8 +379,11 @@ def test_scratch_unique_run_in_session1(lab):
     a, b = seen
     for k in ("task", "drv", "taskfile", "out", "done"):
         assert a[k] != b[k], k
-    assert TOKEN.search(a["task"]) and a["task"].startswith("labhand_gui_")
-    assert b["task"].startswith("labhand_key_")
+    lead = TASK_LEAD
+    assert TOKEN.search(a["task"]) and re.match(rf"{lead}gui_", a["task"])
+    assert re.match(rf"{lead}key_", b["task"])
+    if lead != "labhand_":
+        assert "labhand" not in a["task"] + b["task"]
     assert fs.scratch_left() == []
     assert not any(c.startswith("schtasks") for _, c in lab.cmds)   # the driver deleted it
 
@@ -418,7 +436,7 @@ def test_scratch_unique_win_frida_no_desktop(lab):
     def respond(host, cmd):
         # the driver runs under the tree-killing launcher (remote.win_run_bounded): the
         # driver command line is in the launcher's per-call command file
-        launch = re.fullmatch(r'"[^"]+" "[^"]+\\_lh_winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', cmd)
+        launch = re.fullmatch(rf'"[^"]+" "[^"]+\\{P}winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', cmd)
         if not launch:
             return "", ""
         m = re.fullmatch(r'"[^"]+" "(?P<drv>[^"]+)" "(?P<cfg>[^"]+)"', fs.text(launch["cf"]))
@@ -467,7 +485,7 @@ def test_scratch_unique_win_frida_drive_and_desktop(lab):
     windows.win_frida("send(1)", pid=1234, drive="OK", host="windows")
     windows.win_frida("send(1)", pid=1234, drive="OK", host="windows")
     assert frida_cmds[0] != frida_cmds[1]
-    assert seen[0]["task"].startswith("labhand_frida_") and seen[0]["task"] != seen[1]["task"]
+    assert re.match(rf"{TASK_LEAD}frida_", seen[0]["task"]) and seen[0]["task"] != seen[1]["task"]
     assert fs.scratch_left() == []
 
 
@@ -511,10 +529,14 @@ def test_scratch_unique_image_conversion(lab, monkeypatch):
 
 # ------------------------------------------- shell: scratch files are not "new files"
 def test_scratch_unique_not_reported_as_written_files():
-    text = ("out\n__NEWFILE__ _lh_script_1763650000123456789_42_9f3a1c0e.sh\t10\n"
-            "__NEWFILE__ result.bin\t5\n")
+    # a scratch name labhand issued (its token is owned) is left out; one of the same shape
+    # that labhand never issued is a file the command wrote (review F4)
+    own = remote.scratch_name("script", "sh")
+    made_up = remote.scratch_prefix() + "script_1763650000123456789_42_9f3a1c0e.sh"
+    text = (f"out\n__NEWFILE__ {own}\t10\n__NEWFILE__ result.bin\t5\n"
+            f"__NEWFILE__ {made_up}\t7\n")
     clean, found = shell._peel_newfiles(text)
-    assert found == [("result.bin", 5)]
+    assert found == [("result.bin", 5), (made_up, 7)]
 
 
 def test_scratch_unique_cleanup_is_one_quick_attempt(monkeypatch):
@@ -526,7 +548,7 @@ def test_scratch_unique_cleanup_is_one_quick_attempt(monkeypatch):
         raise EOFError("unreachable")
     monkeypatch.setattr(remote, "_POOL", {})
     monkeypatch.setattr(remote, "_client", client)
-    remote.remove_quiet(["_lh_x_1763650000123456789_1_0123abcd.sh"], host="kali")
+    remote.remove_quiet([remote.scratch_prefix() + "x_1763650000123456789_1_0123abcd.sh"], host="kali")
     assert tries == [1]
 
 
@@ -568,7 +590,7 @@ def test_scratch_unique_windows_generated_text_quotes_and_deletes(lab):
     done = re.search(r'^\$DONE = "\$S\\([^"]+)"$', d, re.M).group(1)
     for n in (task, out, done, bodies["task_name"], bodies["drv_name"]):
         assert SAFE.fullmatch(n), n
-    assert task.startswith("my_task__") and TOKEN.search(task)
+    assert re.match(rf"{TASK_LEAD}my_task__", task) and TOKEN.search(task)
     assert "Remove-Item -Force -ErrorAction SilentlyContinue $OUT,$DONE" in d
     assert "schtasks /create /tn $T " in d and "schtasks /delete /tn $T /f" in d
     assert f'Out-File -FilePath "$S\\{out}"' in t and f'Out-File -FilePath "$S\\{done}"' in t
@@ -591,7 +613,7 @@ def test_scratch_unique_windows_generated_text_quotes_and_deletes(lab):
     lines = []
 
     def resp(h, c):
-        launch = re.fullmatch(r'"[^"]+" "[^"]+\\_lh_winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', c)
+        launch = re.fullmatch(rf'"[^"]+" "[^"]+\\{P}winrun_[^"]+" \d+ "(?P<cf>[^"]+)"', c)
         if launch:
             lines.append(fs.text(launch["cf"]))
         return ("SCRIPT_LOADED=yes\n__FRIDA_END__\n__RC=0", "")

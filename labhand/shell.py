@@ -4,7 +4,7 @@ import os, re, shlex, base64, shutil
 from . import remote, config, hosts
 from .hosts import workdir as _wd, workdir_win as _wdw  # noqa: F401
 from ._result import VMResult, SLICE, _spill, _save_to_host, _find_match, public_tool  # noqa
-from .output import _clamp_page, SCRATCH_RE
+from .output import _clamp_page, SCRATCH_RE, scratch_lead, scratch_prefix_re, scratch_owned
 from .safety import _security_block
 
 
@@ -188,9 +188,12 @@ def read_file(path, offset=0, length=SLICE, host=None, pinned_docs=()):
                              "create it instead of reading the path again.")
 
 
-# SCRATCH_RE (labhand/output.py) as a POSIX ERE over a `name<TAB>size` snapshot line.
-_SCRATCH_LINE_ERE = (r"^_lh_[A-Za-z0-9._-]*_[0-9]{10,}_[0-9]+_[0-9a-f]{8}(\.[A-Za-z0-9]+)?"
-                     r"[[:space:]][0-9]+$")
+# SCRATCH_RE (labhand/output.py) as a POSIX ERE over a `name<TAB>size` snapshot line; the
+# prefix follows LABHAND_SCRATCH_PREFIX (output.scratch_prefix_re).
+def _scratch_line_ere():
+    return ("^" + scratch_prefix_re()
+            + r"[A-Za-z0-9._-]*_[0-9]{10,}_[0-9]+_[0-9a-f]{8}(\.[A-Za-z0-9]+)?"
+            + r"[[:space:]][0-9]+$")
 
 
 def _wrap_cmd(command, host, timeout=20):
@@ -222,23 +225,31 @@ def _wrap_cmd(command, host, timeout=20):
     # would otherwise have its new working dir listed as "files written in samples/" (measured 2026-11-13:
     # every run_cmd that cd'd into a fresh clone reported README.md, CLAUDE.md, ... as new in samples/).
     snap = "find \"$__dvm_dir\" -maxdepth 1 -type f -printf '%f\\t%s\\n' 2>/dev/null | sort"
+    # the snapshot temp files carry the scratch lead too (A14: a fixed `/tmp/_pre.<pid>` is
+    # visible to a sample while its command runs)
+    pre, post = f"{scratch_lead()}pre.$$", f"{scratch_lead()}post.$$"
     inner = (
         # mkdir -p: on a fresh host (or a new LABHAND_WORKDIR) the cd used to fail silently and
         # the command ran in $HOME (measured 2026-11-15).
         f"mkdir -p {_wd()} 2>/dev/null; cd {_wd()} 2>/dev/null\n"
         "__dvm_dir=$(pwd)\n"
         "set -o pipefail\n"
-        f"{snap} > /tmp/_pre.$$ 2>/dev/null\n"
+        f"{snap} > /tmp/{pre} 2>/dev/null\n"
         + command + "\n"
         "__rc=$?\n"
-        f"{snap} > /tmp/_post.$$ 2>/dev/null\n"
-        # labhand's per-call scratch names (SCRATCH_RE, as `name<TAB>size`) are dropped
-        # BEFORE the 15-entry cut: concurrent calls' scratch files must not take the slots of
-        # a real new file of this command (review R2-C2, 2026-11-21).
-        "comm -13 /tmp/_pre.$$ /tmp/_post.$$ 2>/dev/null | "
-        f"grep -Ev {shlex.quote(_SCRATCH_LINE_ERE)} | head -15 | "
-        "sed 's/^/__NEWFILE__ /'\n"
-        "rm -f /tmp/_pre.$$ /tmp/_post.$$\n"
+        f"{snap} > /tmp/{post} 2>/dev/null\n"
+        # Names of the scratch SHAPE (SCRATCH_RE, as `name<TAB>size`) do not count against the
+        # 15-entry cut: concurrent calls' scratch files must not take the slots of a real new
+        # file of this command (review R2-C2, 2026-11-21). They are not dropped here either:
+        # up to 100 of them follow, and _peel_newfiles leaves out only the ones whose token
+        # labhand on this machine issued (output.scratch_owned), so a sample's drop named in
+        # that shape is still reported (review F4, 2026-11-22).
+        f"comm -13 /tmp/{pre} /tmp/{post} 2>/dev/null | {{ __nf=$(cat); "
+        "[ -n \"$__nf\" ] && { "
+        f"printf '%s\\n' \"$__nf\" | grep -Ev {shlex.quote(_scratch_line_ere())} | head -15; "
+        f"printf '%s\\n' \"$__nf\" | grep -E {shlex.quote(_scratch_line_ere())} | head -100; "
+        "}; } | sed 's/^/__NEWFILE__ /'\n"
+        f"rm -f /tmp/{pre} /tmp/{post}\n"
         "exit $__rc"
     )
     return f"timeout -k 5 {int(timeout)} bash -c {shlex.quote(inner)}; echo __RC=$?"
@@ -251,9 +262,11 @@ def _peel_newfiles(text):
     """Split the `__NEWFILE__ name\tsize` lines the wrapper appends off `text`.
     Returns (clean_text, [(name, size), ...])."""
     # labhand's own per-call scratch files (another call's script, launcher, ...) are
-    # not the command's output: leave them out.
+    # not the command's output: leave them out. Only names whose token labhand on this
+    # machine issued count as its own; a sample's file of the same shape is reported
+    # (review F4).
     found = [(m.group(1), int(m.group(2))) for m in _NEWFILE_RE.finditer(text or "")
-             if not SCRATCH_RE.match(m.group(1))]
+             if not scratch_owned(m.group(1))]
     return (_NEWFILE_RE.sub("", text or "").rstrip(), found)
 
 

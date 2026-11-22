@@ -46,7 +46,7 @@ def test_newfiles_filter_scratch_names_do_not_hide_a_real_file(tmp_path):
 
 
 def test_newfiles_filter_ere_matches_scratch_re():
-    ere = re.compile(shell._SCRATCH_LINE_ERE.replace("[[:space:]]", r"\s"))
+    ere = re.compile(shell._scratch_line_ere().replace("[[:space:]]", r"\s"))
     for stem, ext in (("script", ".sh"), ("win_cmd", ".txt"), ("gdb_user", ".py"), ("gui_task", "")):
         n = scratch_name(stem, ext)
         assert ere.match(f"{n}\t12") and SCRATCH_RE.match(n)

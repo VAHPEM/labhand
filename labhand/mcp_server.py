@@ -33,6 +33,25 @@ auto-approve and what to confirm with the user:
 kali / windows); omitted, it is the first host (for win_* the first windows host, for
 linux_* the first linux host). An unknown name is refused before anything connects.
 
+Provenance metadata (Mast)
+--------------------------
+Every tool also declares two `_meta` keys for a provenance-aware proxy such as Mast:
+
+* io.mast/channel       - "untrusted" when the result can carry text or images produced
+                          on a VM, by a sample, or by an analysis tool run on a sample
+                          (command output, file content, capa / yara / volatility /
+                          Ghidra / gdb / Frida output, window and UI-tree text,
+                          screenshots, job tails, file and job names from a VM, SSH /
+                          SFTP error text). "trusted" only for labhand-computed status
+                          no VM text reaches: today `vm_status` alone (utmctl on this
+                          machine). When unsure: untrusted.
+* io.mast/consequential - true for VM power / snapshot actions (vm_start, vm_stop,
+                          vm_revert, vm_snapshot) and for moving files across the lab
+                          boundary (upload_file, download_file); false for everything
+                          else (running and observing samples is the point of the lab).
+
+`_tool()` requires both for every tool; tests/test_mast_provenance.py enforces them.
+
 These are hints for the client UI, not a security boundary. `labhand.safety` only
 refuses three disk-wrecking commands (recursive delete of /, mkfs / diskpart,
 `format X:`); security/system configuration (Defender, firewall, registry, services,
@@ -40,6 +59,7 @@ accounts, ...) may be changed freely on the lab VMs. The boundary is the lab's n
 isolation (docs/LAB-ISOLATION.md).
 """
 import base64
+import inspect
 
 try:  # mcp 1.x: FastMCP. ToolAnnotations (and tool(annotations=...)) exist from 1.7.
     from mcp.server.fastmcp import FastMCP as _Server, Image
@@ -56,7 +76,64 @@ except ImportError as _e1:
 
 from . import shell, windows, linux, linux_ui, jobs, utm
 
-mcp = _Server("labhand")
+# --- provenance metadata (io.mast/*, see the module docstring) -----------------
+MAST_CHANNEL = "io.mast/channel"
+MAST_CONSEQUENTIAL = "io.mast/consequential"
+TRUSTED, UNTRUSTED = "trusted", "untrusted"
+
+# mcp 2.x and mcp 1.x from ~1.17 take tool(meta=...); an older 1.x (>= 1.7) does not, so
+# the metadata is kept here and put on the listed tools by _LabhandServer.list_tools.
+_TOOL_TAKES_META = "meta" in inspect.signature(_Server.tool).parameters
+_LEGACY_META = {}
+
+
+def _provenance(channel, consequential):
+    """The two `_meta` keys; refuses anything but the values the keys allow."""
+    if channel not in (TRUSTED, UNTRUSTED):
+        raise ValueError(f"{MAST_CHANNEL} must be {TRUSTED!r} or {UNTRUSTED!r}, not {channel!r}")
+    if not isinstance(consequential, bool):
+        raise ValueError(f"{MAST_CONSEQUENTIAL} must be a bool, not {consequential!r}")
+    return {MAST_CHANNEL: channel, MAST_CONSEQUENTIAL: consequential}
+
+
+def _set_meta(tool, meta):
+    """Merge `meta` into a listed protocol Tool (legacy SDK path)."""
+    cur = getattr(tool, "meta", None)
+    merged = {**(cur or {}), **meta}
+    if "meta" in type(tool).model_fields:
+        tool.meta = merged
+    else:  # a Tool model without the field: extra="allow" keeps `_meta` on the wire
+        extra = getattr(tool, "__pydantic_extra__", None)
+        if extra is not None:
+            extra["_meta"] = merged
+
+
+class _LabhandServer(_Server):
+    async def list_tools(self, *a, **kw):
+        tools = await super().list_tools(*a, **kw)
+        if not _TOOL_TAKES_META:
+            for t in tools:
+                if t.name in _LEGACY_META:
+                    _set_meta(t, _LEGACY_META[t.name])
+        return tools
+
+
+mcp = _LabhandServer("labhand")
+
+
+def _tool(annotations, *, channel, consequential, server=None):
+    """Register an MCP tool with its four behaviour hints AND both provenance keys.
+    `channel` / `consequential` are required: a new tool has to state them."""
+    server = mcp if server is None else server
+    meta = _provenance(channel, consequential)
+    if _TOOL_TAKES_META:
+        return server.tool(annotations=annotations, meta=meta)
+    register = server.tool(annotations=annotations)
+
+    def deco(fn):
+        _LEGACY_META[fn.__name__] = meta
+        return register(fn)
+    return deco
 
 
 def _observe(title):
@@ -88,7 +165,8 @@ def _emit(r):
 
 
 # --- run commands / read output ---------------------------------------------
-@mcp.tool(annotations=_act("Run shell command on a VM"))
+@_tool(_act("Run shell command on a VM"),
+       channel=UNTRUSTED, consequential=False)
 def run_cmd(command: str, host: str | None = None, timeout: int = 20):
     """Run a one-line shell command on a VM (bash on a linux host, cmd.exe on a windows host), in the
     samples/ working dir, and return its raw output. Security/system settings
@@ -97,7 +175,8 @@ def run_cmd(command: str, host: str | None = None, timeout: int = 20):
     return _emit(shell.run_cmd(command, host=host, timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Run script on a VM"))
+@_tool(_act("Run script on a VM"),
+       channel=UNTRUSTED, consequential=False)
 def run_script(script: str, host: str | None = None, kind: str | None = None,
                timeout: int = 20, python: str | None = None):
     """Write a multi-line script to the VM and run it (bash/python3 on a linux host;
@@ -107,7 +186,8 @@ def run_script(script: str, host: str | None = None, kind: str | None = None,
                                   python=python))
 
 
-@mcp.tool(annotations=_act("Upload a local file to a VM", idempotent=True, open_world=False))
+@_tool(_act("Upload a local file to a VM", idempotent=True, open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def upload_file(local_path: str, name: str | None = None, host: str | None = None):
     """Copy a file from this machine (where the labhand MCP server runs) into the VM's samples/ dir, the
     working dir of run_cmd and run_script. `name` is the path inside samples/ (sub-dirs allowed); default:
@@ -117,7 +197,8 @@ def upload_file(local_path: str, name: str | None = None, host: str | None = Non
 
 # Writes only on this machine, never on the VM; overwrite=True can replace a local file,
 # so it is not read-only. Repeating the call gives the same file.
-@mcp.tool(annotations=_act("Download a file from a VM", idempotent=True, open_world=False))
+@_tool(_act("Download a file from a VM", idempotent=True, open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def download_file(path: str, dest: str | None = None, host: str | None = None,
                   overwrite: bool = False, max_bytes: int | None = None, timeout: int = 600):
     """Copy a file from a VM to this machine (where the labhand MCP server runs), streamed
@@ -129,14 +210,16 @@ def download_file(path: str, dest: str | None = None, host: str | None = None,
                                      max_bytes=max_bytes, timeout=timeout))
 
 
-@mcp.tool(annotations=_observe("Read file on a VM"))
+@_tool(_observe("Read file on a VM"),
+       channel=UNTRUSTED, consequential=False)
 def read_file(path: str, offset: int = 0, length: int = 4000, host: str | None = None):
     """Read a byte slice of a file that lives on a VM (pages large files)."""
     return _emit(shell.read_file(path, offset=offset, length=length, host=host))
 
 
 # --- Windows desktop: read / screenshot / run a GUI program --------------------
-@mcp.tool(annotations=_observe("List Windows desktop windows"))
+@_tool(_observe("List Windows desktop windows"),
+       channel=UNTRUSTED, consequential=False)
 def win_windows(match: str | None = None, timeout: int = 40, host: str | None = None):
     """List the open windows on the Windows VM's interactive desktop as text
     (process, title, UI-Automation class/control type). Pass `match` to dump the
@@ -144,13 +227,15 @@ def win_windows(match: str | None = None, timeout: int = 40, host: str | None = 
     return _emit(windows.win_windows(match=match, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_observe("Screenshot Windows desktop"))
+@_tool(_observe("Screenshot Windows desktop"),
+       channel=UNTRUSTED, consequential=False)
 def win_screenshot(timeout: int = 40, host: str | None = None):
     """Capture the Windows VM's interactive desktop as an image."""
     return _emit(windows.win_screenshot(timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Run GUI program on Windows"))
+@_tool(_act("Run GUI program on Windows"),
+       channel=UNTRUSTED, consequential=False)
 def win_gui_run(program: str, args: str = "", wait: int = 6, kill: bool = True,
                 screenshot: bool = True, timeout: int = 60, host: str | None = None):
     """Run a program on the Windows desktop, wait, then report windows + a
@@ -159,7 +244,8 @@ def win_gui_run(program: str, args: str = "", wait: int = 6, kill: bool = True,
                                      screenshot=screenshot, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Frida-instrument a Windows process"))
+@_tool(_act("Frida-instrument a Windows process"),
+       channel=UNTRUSTED, consequential=False)
 def win_frida(script: str, program: str | None = None, args: str = "",
               pid: int | None = None, wait: int = 8, kill: bool = True, desktop: bool = False,
               max_lines: int = 800, timeout: int = 90, host: str | None = None,
@@ -175,13 +261,15 @@ def win_frida(script: str, program: str | None = None, args: str = "",
                                    python=python))
 
 
-@mcp.tool(annotations=_observe("Dump Windows UI control tree"))
+@_tool(_observe("Dump Windows UI control tree"),
+       channel=UNTRUSTED, consequential=False)
 def win_ui_tree(match: str | None = None, limit: int = 250, timeout: int = 45, host: str | None = None):
     """Dump the control tree (UI Automation + Win32) of a Windows window."""
     return _emit(windows.win_ui_tree(match=match, limit=limit, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Click Windows UI control"))
+@_tool(_act("Click Windows UI control"),
+       channel=UNTRUSTED, consequential=False)
 def win_ui_click(hwnd: int | None = None, target: str | None = None, window: str | None = None,
                  x: int | None = None, y: int | None = None, after: int = 1, timeout: int = 45, host: str | None = None):
     """Click a control (by handle, name, or coordinates) on the Windows desktop."""
@@ -189,7 +277,8 @@ def win_ui_click(hwnd: int | None = None, target: str | None = None, window: str
                                       x=x, y=y, after=after, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Type text into Windows UI"))
+@_tool(_act("Type text into Windows UI"),
+       channel=UNTRUSTED, consequential=False)
 def win_ui_type(text: str, hwnd: int | None = None, target: str | None = None, window: str | None = None,
                 enter: bool = False, sendkeys: bool = False, after: int = 1,
                 timeout: int = 45, host: str | None = None):
@@ -199,13 +288,15 @@ def win_ui_type(text: str, hwnd: int | None = None, target: str | None = None, w
                                      timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Send keystrokes on Windows"))
+@_tool(_act("Send keystrokes on Windows"),
+       channel=UNTRUSTED, consequential=False)
 def win_key(keys: str, window: str | None = None, after: int = 1, timeout: int = 45, host: str | None = None):
     """Send keystrokes (SendKeys syntax) to a window on the Windows desktop."""
     return _emit(windows.win_key(keys, window=window, after=after, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Click sequence of Windows UI controls"))
+@_tool(_act("Click sequence of Windows UI controls"),
+       channel=UNTRUSTED, consequential=False)
 def win_ui_seq(clicks: str, window: str | None = None, pause: int = 250, after: int = 2,
                limit: int = 250, timeout: int = 120, host: str | None = None):
     """Click a sequence of named controls in one pass on the Windows desktop."""
@@ -214,7 +305,8 @@ def win_ui_seq(clicks: str, window: str | None = None, pause: int = 250, after: 
 
 
 # --- Linux: GUI headless / debugger -----------------------------------------
-@mcp.tool(annotations=_act("Run GUI program on Kali (Xvfb)"))
+@_tool(_act("Run GUI program on Kali (Xvfb)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_gui_run(command: str, wait: int = 5, screen: str = "1280x800x24",
                   timeout: int = 60, host: str | None = None):
     """Run a GUI program on Kali under Xvfb and return a screenshot."""
@@ -222,7 +314,8 @@ def linux_gui_run(command: str, wait: int = 5, screen: str = "1280x800x24",
                                      timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Run gdb-python script on Kali"))
+@_tool(_act("Run gdb-python script on Kali"),
+       channel=UNTRUSTED, consequential=False)
 def linux_gdb(prog: str, script: str, args: str = "", gui: bool = True,
               screen: str = "1280x800x24", max_lines: int = 800, timeout: int = 120, host: str | None = None):
     """Run a gdb-python script against an ELF on Kali (ASLR off, PIE base fixed);
@@ -231,7 +324,8 @@ def linux_gdb(prog: str, script: str, args: str = "", gui: bool = True,
                                  max_lines=max_lines, timeout=timeout, host=host))
 
 
-@mcp.tool(annotations=_act("Run Ghidra headless (analyzeHeadless) on a binary (Linux host)"))
+@_tool(_act("Run Ghidra headless (analyzeHeadless) on a binary (Linux host)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ghidra(path: str, script: str = "", script_name: str = "labhand_ghidra.py",
                  script_args: list[str] | None = None, analyze: bool = True,
                  timeout: int = 300, extra: str = "", host: str | None = None):
@@ -248,7 +342,8 @@ def linux_ghidra(path: str, script: str = "", script_name: str = "labhand_ghidra
 
 
 # --- Linux: read / drive a GUI as text through AT-SPI (labhand.linux_ui) ------
-@mcp.tool(annotations=_act("Start a GUI app in a private Xvfb + D-Bus session (Linux host)"))
+@_tool(_act("Start a GUI app in a private Xvfb + D-Bus session (Linux host)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_start(command: str, name: str | None = None, screen: str = "1280x800x24",
                    wait: int = 5, timeout: int = 60, max_minutes: float = 30,
                    host: str | None = None):
@@ -261,7 +356,8 @@ def linux_ui_start(command: str, name: str | None = None, screen: str = "1280x80
                                          host=host, timeout=timeout, max_minutes=max_minutes))
 
 
-@mcp.tool(annotations=_observe("Read a linux_ui session's accessibility tree as text"))
+@_tool(_observe("Read a linux_ui session's accessibility tree as text"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_tree(session: str, match: str | None = None, limit: int = 250, depth: int = 30,
                   showing_only: bool = True, summary: bool = False, timeout: int = 45,
                   host: str | None = None):
@@ -278,7 +374,8 @@ def linux_ui_tree(session: str, match: str | None = None, limit: int = 250, dept
                                         summary=summary))
 
 
-@mcp.tool(annotations=_act("Click / activate an element in a linux_ui session"))
+@_tool(_act("Click / activate an element in a linux_ui session"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_click(session: str, target: str, action: str | None = None, timeout: int = 45,
                    host: str | None = None):
     """Run an AT-SPI action on an element: `target` = an id from the last linux_ui_tree
@@ -289,7 +386,8 @@ def linux_ui_click(session: str, target: str, action: str | None = None, timeout
                                          timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Type text into an element of a linux_ui session"))
+@_tool(_act("Type text into an element of a linux_ui session"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_type(session: str, text: str, target: str | None = None, enter: bool = False,
                   timeout: int = 45, host: str | None = None):
     """Replace the text of `target` (id / name / `role:name`, e.g. `text:`) with `text`:
@@ -300,15 +398,17 @@ def linux_ui_type(session: str, text: str, target: str | None = None, enter: boo
                                         timeout=timeout))
 
 
-@mcp.tool(annotations=_observe("Screenshot of a linux_ui session's display"))
+@_tool(_observe("Screenshot of a linux_ui session's display"),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_screenshot(session: str, timeout: int = 30, host: str | None = None):
     """A picture of the session's Xvfb display, for layout questions the text tree cannot
     answer."""
     return _emit(linux_ui.linux_ui_screenshot(session, host=host, timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Stop a linux_ui session / list sessions", idempotent=True,
-                           open_world=False))
+@_tool(_act("Stop a linux_ui session / list sessions", idempotent=True,
+                  open_world=False),
+       channel=UNTRUSTED, consequential=False)
 def linux_ui_stop(session: str | None = None, timeout: int = 30, host: str | None = None):
     """End a linux_ui session: its app, Xvfb, private bus and every child process, and remove
     its dir. Without `session`: list the live sessions."""
@@ -316,7 +416,8 @@ def linux_ui_stop(session: str | None = None, timeout: int = 30, host: str | Non
 
 
 # --- Linux: capability triage (raw output; the Brain interprets) ------------
-@mcp.tool(annotations=_observe("Run capa on a sample (Linux host)"))
+@_tool(_observe("Run capa on a sample (Linux host)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_capa(path: str, timeout: int = 120, extra: str = "", host: str | None = None):
     """Run the capa CLI on a linux host against `path` (relative to the host workdir) and
     return its RAW output. labhand does not interpret it (no capability map, no verdict)
@@ -324,7 +425,8 @@ def linux_capa(path: str, timeout: int = 120, extra: str = "", host: str | None 
     return _emit(linux.linux_capa(path, host=host, timeout=timeout, extra=extra))
 
 
-@mcp.tool(annotations=_observe("Run YARA rules on a target (Linux host)"))
+@_tool(_observe("Run YARA rules on a target (Linux host)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_yara(rules: str, target: str, timeout: int = 60, extra: str = "",
                host: str | None = None, engine: str = "yara"):
     """Run `yara <rules> <target>` on a linux host (paths relative to the host workdir) and
@@ -334,7 +436,8 @@ def linux_yara(rules: str, target: str, timeout: int = 60, extra: str = "",
                                   engine=engine))
 
 
-@mcp.tool(annotations=_observe("Run a Volatility 3 plugin on a memory image (Linux host)"))
+@_tool(_observe("Run a Volatility 3 plugin on a memory image (Linux host)"),
+       channel=UNTRUSTED, consequential=False)
 def linux_vol(image: str, plugin: str, timeout: int = 300, extra: str = "",
               host: str | None = None, vol_opts: str = ""):
     """Run Volatility 3 (`vol <vol_opts> -f <image> <plugin> <extra>`) on a linux host
@@ -346,7 +449,8 @@ def linux_vol(image: str, plugin: str, timeout: int = 300, extra: str = "",
 
 
 # --- background jobs --------------------------------------------------------
-@mcp.tool(annotations=_act("Start background job on a VM"))
+@_tool(_act("Start background job on a VM"),
+       channel=UNTRUSTED, consequential=False)
 def job_start(name: str, command: str | None = None, script: str | None = None,
               host: str | None = None, python: str | None = None, truncated: bool = False):
     """Start a background job on a VM and return immediately with its pid."""
@@ -356,8 +460,9 @@ def job_start(name: str, command: str | None = None, script: str | None = None,
 
 # Not read-only: stop=True kills the job. Repeating a poll or a stop changes
 # nothing further, and it only touches jobs this library started on the VM.
-@mcp.tool(annotations=_act("Poll / stop background job", idempotent=True,
-                           open_world=False))
+@_tool(_act("Poll / stop background job", idempotent=True,
+                  open_world=False),
+       channel=UNTRUSTED, consequential=False)
 def job_poll(name: str | None = None, tail: int = 40, grep: str | None = None,
              stop: bool = False, host: str | None = None):
     """Check / tail / stop a background job (omit `name` to list all jobs)."""
@@ -365,34 +470,39 @@ def job_poll(name: str | None = None, tail: int = 40, grep: str | None = None,
 
 
 # --- UTM power / disposable sessions (runs utmctl on THIS machine, the UTM host) -----
-@mcp.tool(annotations=_observe("UTM state of a lab VM"))
+@_tool(_observe("UTM state of a lab VM"),
+       channel=TRUSTED, consequential=False)
 def vm_status(host: str | None = None):
     """The UTM state (started / stopped / suspended) of a lab host's VM (<NAME>_UTM_VM)."""
     return _emit(utm.vm_status(host))
 
 
-@mcp.tool(annotations=_act("Start a lab VM", open_world=False))
+@_tool(_act("Start a lab VM", open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def vm_start(host: str | None = None, disposable: bool = False, timeout: int = 300):
     """Start a lab host's VM in UTM and wait until SSH answers. disposable=true runs it as a
     snapshot: every disk write of the session is discarded when it stops."""
     return _emit(utm.vm_start(host, disposable=disposable, timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Stop a lab VM", idempotent=True, open_world=False))
+@_tool(_act("Stop a lab VM", idempotent=True, open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def vm_stop(host: str | None = None, how: str = "request", timeout: int = 180):
     """Stop a lab host's VM: how=request (clean shutdown), force (power off) or kill.
     Refused while a labhand background job is still running on the host."""
     return _emit(utm.vm_stop(host, how=how, timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Revert a lab VM to its saved disk", open_world=False))
+@_tool(_act("Revert a lab VM to its saved disk", open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def vm_revert(host: str | None = None, timeout: int = 300):
     """Stop the VM and start a fresh disposable session on its saved disk (all changes of
     a disposable session are gone); waits for SSH."""
     return _emit(utm.vm_revert(host, timeout=timeout))
 
 
-@mcp.tool(annotations=_act("Snapshot a lab VM", open_world=False))
+@_tool(_act("Snapshot a lab VM", open_world=False),
+       channel=UNTRUSTED, consequential=True)
 def vm_snapshot(action: str, host: str | None = None, name: str | None = None):
     """list / create / restore / delete UTM snapshots (utmctl >= UTM 5.0.6; QEMU VMs need
     macOS 26). Refused with the reason where utmctl has no snapshot command. restore and
