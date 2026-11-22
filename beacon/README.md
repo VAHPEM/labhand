@@ -386,7 +386,15 @@ python3 -m beacon watch --run ~/beacon-runs/fo13 --cwd ~/ctf/fo13          # run
   continuations, waiting on you, ...), on a fatal error, or after `--max-sessions` (20) sessions. A
   rate-limit wait lasts until the reset Claude Code announces, up to 6 h (see "Usage limits" below). Each limit is still there if
   you want one: `--max-hours`, `--max-cost-usd`, `--session-budget-usd`, `--session-timeout-min`,
-  `--max-wait-hours`. Ctrl-C stops the run cleanly (the session tree is killed, the report written).
+  `--max-wait-hours`. Ctrl-C (or SIGTERM) stops the run cleanly (the session tree is killed, the report written).
+  **A second signal does not abort that end sequence** (a Mac restart or logout sends one, measured
+  2026-11-22): once the watch has begun ending (the session's stop, the integrity check, `REPORT.md`, the
+  ledger's `watch_end`), SIGINT and SIGTERM are deferred and the run still ends as `interrupted`, its
+  `watch.jsonl` end line listing them in `deferred_signals`. The hard bound: a third signal (the second during
+  the end sequence), or any signal more than 60 s after it began, cuts it short: the session tree gets
+  SIGKILL, `watch.jsonl` gets `{"event": "end", "why": "interrupted", "forced": true, ...}`, and the process
+  exits with status 130 (a ledger write in progress is rolled back, never half-written). The previous signal
+  handlers are restored on every path. macOS arm64 is the measured target.
   (`beacon eval` keeps per-run caps: equal budgets are part of comparing configurations.)
 
 - Every session is logged under `<run>/sessions/` (raw stream-json + stderr); `watch.jsonl`
@@ -435,7 +443,8 @@ measured 2026-11-16). The watchdog treats that as a pause:
   has lasted 6 h, ends the run with `usage_limit`: `REPORT.md` ("Stopped because: watchdog:usage_limit")
   and a `watch_end` event in the ledger give the reset time and text. Start `beacon watch` again after it.
   `--max-wait-hours` still ends the run earlier (`wait_too_long`) if you set it.
-- Ctrl-C or a SIGTERM during the wait ends the run as `interrupted`, with the report written.
+- Ctrl-C or a SIGTERM during the wait ends the run as `interrupted`, with the report written; a second
+  signal while it ends is deferred (a third forces exit 130), see "No time or cost limit by default" above.
 
 ## Design notes and limits (read these)
 

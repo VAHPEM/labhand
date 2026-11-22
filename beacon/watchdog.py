@@ -533,13 +533,40 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
             if slept < planned and not L.open_problems():
                 return
 
-    def end(why, detail=""):
+    shield = _EndShield()
+
+    def end(why, detail="", before=None):
+        """The end sequence, shielded: a SIGINT / SIGTERM that arrives while it runs (the runner's stop, the
+        integrity check, the report, the ledger's watch_end) is deferred, not raised; see _EndShield."""
+        with shield:
+            try:
+                if before:
+                    before()
+                out = _end(why, detail)
+                shield.settle()  # written: from here on a signal is only recorded, so nothing can escape
+                if shield.deferred:
+                    log(f"[beacon watch] {len(shield.deferred)} signal(s) received during the end sequence were "
+                        "deferred until it finished.")
+            except _ForcedEnd as e:  # a further signal past the bound: record what we can, exit as interrupted
+                _kill_session(runner)
+                jlog({"event": "end", "why": why, "forced": True, "signal": e.signum, "sessions": sessions,
+                      "deferred_signals": list(shield.deferred), "detail": detail})
+                log(f"[beacon watch] stopped: {why}; the end sequence was cut short by signal {e.signum} "
+                    f"({len(shield.deferred)} signal(s) during it).")
+                forced = True
+            else:
+                forced = False
+        if forced:
+            raise SystemExit(130)
+        return out
+
+    def _end(why, detail=""):
         integrity = L.verify_integrity()
         path = write_report(L, Decision("allow", f"watchdog:{why}", report=detail), integrity)
         if integrity[0]:
             _notify(L, f"watch:{why}", path)
         out = {"why": why, "sessions": sessions, "cost_usd": round(sum(costs.values()), 4), "detail": detail}
-        jlog({"event": "end", **out})
+        jlog({"event": "end", **out, **({"deferred_signals": list(shield.deferred)} if shield.deferred else {})})
         if integrity[0]:
             try:
                 L.record_watch_end(why, detail)
@@ -647,10 +674,9 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                                       "(`beacon hooks-config`) and that BEACON_RUN reaches them.")
             resume = None
     except KeyboardInterrupt:
-        stop = getattr(runner, "stop", None)
-        if stop:
-            stop()
-        return end("interrupted")
+        # The end sequence starts here: the runner's stop (up to a minute: SIGINT, SIGTERM, then SIGKILL of
+        # the session tree) is part of it, so a second signal during it is deferred too.
+        return end("interrupted", before=getattr(runner, "stop", None))
     finally:
         if prev_term is not None:
             signal.signal(signal.SIGTERM, prev_term)
@@ -666,6 +692,95 @@ def _stamp(epoch):
 
 def _raise_interrupt(signum, frame):
     raise KeyboardInterrupt
+
+
+def _kill_session(runner):
+    """A forced end may have cut the runner's stop short: SIGKILL the session tree so no worker is left."""
+    p = getattr(runner, "proc", None)
+    try:
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
+    except Exception:  # noqa: BLE001 - best effort on the way out
+        pass
+
+
+END_GRACE_S = 60.0       # after this long in the end sequence, any further signal cuts it short
+END_MAX_DEFERRED = 2     # the second signal deferred during the end sequence cuts it short
+
+
+class _ForcedEnd(BaseException):
+    """A further signal past the end sequence's bound. A BaseException, so `except Exception` inside the end
+    sequence does not swallow it; the ledger's write transaction rolls back on it (Ledger._mutate)."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+class _EndShield:
+    """While the watch's end sequence runs, SIGINT and SIGTERM are deferred instead of raised (measured
+    2026-11-22: a Mac restart sent each waiting watch a second signal while end() checked the ledger's
+    integrity; the KeyboardInterrupt killed it with a traceback, the report and the watch_end were never
+    written, and ccbridge recorded "failed").
+
+    The first signal during the sequence is recorded (`deferred`) and ignored; the END_MAX_DEFERRED-th, or
+    any one arriving more than END_GRACE_S after the sequence began, raises _ForcedEnd once, so a stuck end
+    sequence can still be stopped. After that every signal is ignored until the shield is left, so the
+    caller can record the forced end; settle() does the same once the sequence has written its results.
+    A signal during __enter__ (before the handlers are all in place) is only recorded. Re-entrant (a depth count); the previous handlers are restored when
+    the outermost `with` exits, on every path. Outside the main thread signal handlers cannot be set: the
+    shield then does nothing."""
+
+    SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+    def __init__(self, now=None):
+        self._now = now or time.monotonic
+        self.depth, self.prev, self.deferred, self.forced, self.started = 0, {}, [], False, None
+        self.armed = False
+
+    def __enter__(self):
+        self.depth += 1
+        if self.depth > 1:
+            return self
+        self.started, self.deferred, self.forced, self.prev, self.armed = self._now(), [], False, {}, False
+        if threading.current_thread() is not threading.main_thread():
+            return self
+        for sig in self.SIGNALS:
+            try:
+                self.prev[sig] = signal.signal(sig, self._on_signal)
+            except (ValueError, OSError):
+                pass
+        self.armed = True  # only now may a signal raise: before this, __exit__ would not run on it
+        return self
+
+    def settle(self):
+        """The end sequence has written its results: further signals are recorded, never raised."""
+        self.forced = True
+
+    def __exit__(self, *exc):
+        self.depth -= 1
+        if self.depth == 0:
+            self.forced, self.armed = True, False  # nothing may raise while the handlers are put back
+            prev, self.prev = self.prev, {}
+            for sig, handler in prev.items():
+                if handler is None:  # set from C, cannot be re-installed from Python: the default instead
+                    handler = signal.SIG_DFL
+                try:
+                    signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
+        return False
+
+    def _on_signal(self, signum, frame):
+        self.deferred.append(signum)
+        if self.forced or not self.armed:
+            return
+        if len(self.deferred) >= END_MAX_DEFERRED or self._now() - self.started > END_GRACE_S:
+            self.forced = True
+            raise _ForcedEnd(signum)
 
 
 def _term_as_interrupt():
