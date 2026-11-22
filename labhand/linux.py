@@ -643,7 +643,7 @@ def linux_ghidra(path, script="", script_name="labhand_ghidra.py", script_args=(
         return VMResult(False, f"linux_ghidra: {hosts.prefix(host)}_{GHIDRA_OVERRIDE_KEY}="
                                  f"{override!r} must be an absolute path to analyzeHeadless")
 
-    call_dir = "_lh_ghidra_" + uuid.uuid4().hex
+    call_dir = remote.scratch_prefix() + "ghidra_" + uuid.uuid4().hex
     block = _ghidra_block(path, script, script_name, args, bool(analyze), timeout, opts,
                           override, call_dir, key=f"{hosts.prefix(host)}_{GHIDRA_OVERRIDE_KEY}")
     backstop = _ghidra_backstop(timeout, _ghidra_uses_pyghidra(script, script_name))

@@ -30,6 +30,13 @@ or "task". The deciding Brain lives elsewhere — any agent that imports this pa
 - **Working directory** on every host: `LABHAND_WORKDIR` (default `samples`, relative to
   the SSH user's home, letters/digits/`._-/` only). Every tool starts there, relative
   paths resolve there, spills / jobs / uploads land there. "samples/" in this file means it.
+- **Scratch prefix**: `LABHAND_SCRATCH_PREFIX` (default `_lh_`) starts every per-call
+  scratch name (see the invariants). `random` = a per-process random prefix of the same
+  class (`_` + two lowercase letters + `_`, never `_lh_`); any other value is used verbatim
+  (1-16 letters, digits, `._-`, not starting with `-` or `.`; a bad value makes every tool
+  that writes a scratch file return `ok=False` naming the variable). Set, it also replaces the
+  leading `_` of spill names and of the run_cmd snapshot temp files (`/tmp/_pre.<pid>`). With the variable set, the session-1 scheduled task is named `<prefix><stem>_<token>` too; unset, it keeps its `labhand_<stem>_<token>` name.
+  Why: a sample in the workdir sees these names (A14, `docs/LAB-FINGERPRINTS.md`).
 - `.env`, `.env.*`, `.ssh_keys/`, and any private key are **git-ignored — never commit
   them.** This repo is public.
 
@@ -216,6 +223,23 @@ Each tool above is published as an MCP tool; screenshots come back as image cont
 Every tool declares all four MCP hints (readOnly / destructive / idempotent /
 openWorld): `read_file`, `win_windows`, `win_screenshot`, `win_ui_tree`, `vm_status`, `linux_capa`, `linux_yara`, `linux_vol`, `linux_ui_tree`, `linux_ui_screenshot` are read-only;
 everything else is destructive. Keep this when adding a tool (`tests/` enforces it).
+
+Every tool also declares two **provenance keys** in its MCP `_meta` (for Mast, a proxy
+that makes sample-derived output safe to show an agent; register a tool through the `_tool`
+decorator of `labhand/mcp_server.py`, whose keywords `channel` and `consequential` are required):
+- `io.mast/channel`: `"untrusted"` when the result can carry text or images produced on a
+  VM, by a sample or by an analysis tool run on a sample (command output, file content,
+  capa / yara / volatility / Ghidra / gdb / Frida output, window and UI-tree text,
+  screenshots, job tails, file and job names from a VM, SSH/SFTP error text); `"trusted"`
+  only for labhand-computed status no VM text reaches: today `vm_status` alone (utmctl on
+  the Mac). When unsure: untrusted.
+- `io.mast/consequential`: `true` for VM power / snapshot actions (`vm_start`, `vm_stop`,
+  `vm_revert`, `vm_snapshot`) and for moving files across the lab boundary (`upload_file`,
+  `download_file`); `false` for everything else (running and observing samples is the
+  point of the lab).
+mcp 2.x and mcp 1.x whose tool decorator takes `meta=` get it there; an older 1.x (>= 1.7) gets it through
+the server's `list_tools`. `tests/test_mast_provenance.py` enumerates the tools and fails on
+a missing or invalid key (measured on mcp 2.3.0, 1.30.0, 1.9.4).
 The server registers as `labhand`. See `labhand/mcp_server.py`.
 
 ## Design invariants (do not break)
@@ -233,11 +257,25 @@ The server registers as `labhand`. See `labhand/mcp_server.py`.
 - **Large output spills to a per-call file** on the VM; page it back with `read_file`.
 - **Every scratch file is per call and removed after it.** A script / command file /
   launcher / config / screenshot a tool writes to the workdir and then runs or reads is
-  named `_lh_<stem>_<time_ns>_<pid>_<rand8>[.ext]` (`remote.scratch_name`, same scheme as
-  the spill names), its reader gets that name (argv, or formatted into the driver), and
+  named `<prefix><stem>_<time_ns>_<pid>_<rand8>[.ext]` (`remote.scratch_name`, same scheme as
+  the spill names; `<prefix>` = `LABHAND_SCRATCH_PREFIX`, default `_lh_`), its reader gets
+  that name (argv, or formatted into the driver), and
   `remote.remove_quiet` deletes it in a `finally`; the session-1 scheduled task is
-  `<task>_<token>`. Several labhand processes share one host: a fixed name lets one
+  `labhand_<stem>_<token>`, or `<prefix><stem>_<token>` once `LABHAND_SCRATCH_PREFIX` is set
+  (`remote.session1_task_name`). Several labhand processes share one host: a fixed name lets one
   call run another's script (found 2026-11-20). `tests/test_scratch_unique.py`.
+  Build or match a scratch name only through `labhand.output` (`scratch_name`,
+  `scratch_prefix`, `scratch_re` / `SCRATCH_RE`, `scratch_prefix_re` / `_glob`), never a
+  literal `_lh_`: with `random` every process draws its own prefix, so linux_ui's
+  `<prefix>ui_<session>` lookup falls back to the whole random class when this process's own
+  dir does not exist (the own dir always wins), and a session another process started is
+  still found. The run_cmd / run_script / linux_gdb new-file report leaves out only names
+  labhand on this Mac **owns** (`output.scratch_owned`: every exact name `scratch_name` /
+  a spill issues, or a hand-built one passed to `output.own_names`, is registered in this
+  process and as an empty marker in the private mode-0700 `$TMPDIR/labhand-scratch-<uid>/`,
+  owned until `remove_quiet` + 120 s, at most a day): a sample's file named in the scratch
+  shape, even with a live call's token, is reported. `tests/test_mast_fingerprint.py` re-runs
+  `test_scratch_unique.py` under `_zz_` and `random` and fails on any `_lh_` left.
 - **One pooled SSH connection per host**, reused; a network blip is retried here, not
   surfaced as a failure.
 - **A failure is a `VMResult(ok=False)`, never an exception.** Every public tool (each MCP
@@ -276,7 +314,9 @@ notes; `vuln-research`: memory-safety triage; `mac-host`: driving the lab Mac th
 dirs, `--check` reports drift). Never edit the copies.
 
 `docs/`: `LAB-ISOLATION.md` (the lab's network boundary), `MAC-HOST.md` (the Mac host:
-Cua Driver install / check, permissions, MCP tool budget, `LABHAND_MAC_MCP_COMMAND`).
+Cua Driver install / check, permissions, MCP tool budget, `LABHAND_MAC_MCP_COMMAND`),
+`LAB-FINGERPRINTS.md` (A14: what a sample in the workdir can see of labhand / the lab, risk,
+mitigation).
 
 `scripts/`: `install_cua_driver.py` (pinned Cua Driver installer / `--check`; stdlib only).
 

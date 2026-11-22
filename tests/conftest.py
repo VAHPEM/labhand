@@ -21,3 +21,16 @@ for _k, _v in {"KALI_HOST": "kali.invalid", "KALI_USER": "test",
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+# The scratch-ownership markers (labhand.output.scratch_owned, review F4) go to a private
+# per-run dir, not the user's real `$TMPDIR/labhand-scratch-<uid>/`.
+import atexit as _atexit
+import shutil as _shutil
+import tempfile as _tempfile
+
+from labhand import output as _output
+
+if hasattr(_output, "_OWN_DIR"):
+    _OWN_TEST_DIR = _tempfile.mkdtemp(prefix="labhand-own-test-")
+    _output._OWN_DIR[:] = [_OWN_TEST_DIR]
+    _atexit.register(_shutil.rmtree, _OWN_TEST_DIR, True)

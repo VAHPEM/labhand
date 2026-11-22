@@ -215,7 +215,7 @@ Write-Output ("W32_LINE_COUNT=" + $w32.Count)
 if ($tops.Count -eq 0 -and $w32.Count -eq 0) { Write-Output "NO_WINDOW_MATCHED" }
 """.replace("__LIM__", str(int(limit))).replace("__MATCH__", m)
     text, timed_out = _wc._session1(host, body, timeout=int(timeout),
-                                             task="labhand_uitree")
+                                             task="uitree")
     if timed_out:
         return VMResult(False, f"win_ui_tree: no result within {int(timeout)}s")
     if "NO_WINDOW_MATCHED" in text:
@@ -304,7 +304,7 @@ Start-Sleep -Seconds __AFTER__
     what = (f"hwnd={hwnd}" if hw else f"target='{target}'" if t else f"({x},{y})")
     text, timed_out = _wc._session1(host, act + _PS_LIST_WINDOWS,
                                              timeout=int(timeout),
-                                             task="labhand_uiclick")
+                                             task="uiclick")
     if timed_out:
         return VMResult(False, f"win_ui_click: no result within {int(timeout)}s")
     if "NOT_FOUND" in text:
@@ -397,7 +397,7 @@ Start-Sleep -Seconds __AFTER__
     where = (f"hwnd={hwnd}" if hw else f"target='{target}'" if t else "the focused control")
     out, timed_out = _wc._session1(host, body + _PS_LIST_WINDOWS,
                                             timeout=int(timeout),
-                                            task="labhand_uitype")
+                                            task="uitype")
     if timed_out:
         return VMResult(False, f"win_ui_type: no result within {int(timeout)}s")
     m = re.search(r"TYPED_[A-Z_]+", out)
@@ -456,7 +456,7 @@ Start-Sleep -Seconds __AFTER__
     body = (body.replace("__WINDOW__", w).replace("__KEYS__", raw)
                 .replace("__AFTER__", str(int(after))))
     out, timed_out = _wc._session1(host, body + _PS_LIST_WINDOWS,
-                                            timeout=int(timeout), task="labhand_key")
+                                            timeout=int(timeout), task="key")
     if timed_out:
         return VMResult(False, f"win_key: no result within {int(timeout)}s")
     if "NO_WINDOW_MATCHED" in out:
@@ -604,7 +604,7 @@ if ($tops.Count -eq 0) { Write-Output "NO_WINDOW_MATCHED" } else {
    .replace("__PAUSE__", str(int(pause))).replace("__AFTER__", str(int(after))) \
    .replace("__LIM__", str(int(limit)))
     text, timed_out = _wc._session1(host, body, timeout=int(timeout),
-                                             task="labhand_uiseq")
+                                             task="uiseq")
     if timed_out:
         budget = len(names) * int(pause) / 1000.0 + int(after)
         return VMResult(False, f"win_ui_seq: no result within {int(timeout)}s - "
