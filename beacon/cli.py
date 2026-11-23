@@ -167,6 +167,7 @@ def cmd_status(args):
     g = L.gate_state()
     print(f"\ngate: {g['stops']} stops, {g['forced']} forced, stall {g['stall']}, idle {g['idle']}, "
           f"lighthouse {g['lighthouse_calls']} calls ({g['lighthouse_dry']} dry), last {g['last_decision'] or '-'}")
+    print(f"watch: {L.rotation_line()}")
 
 
 def cmd_report(args):

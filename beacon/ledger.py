@@ -101,6 +101,10 @@ DEFAULT_CONFIG = {
     "max_wait_minutes": 120,
     "notify_cmd": "",            # run (shell) when the gate lets the run stop
     "rotate_every": 15,          # under the watchdog: forced continuations per session, then a fresh one
+    # under the watchdog: a session whose context (input + cache read + cache creation tokens of its latest
+    # assistant message) reaches this ends at its next Stop and a fresh one continues from the ledger; at 1.5x
+    # with no Stop the watch ends it (SIGINT first). 0 = off.
+    "max_session_context_tokens": 300000,
     "block_internal_tasks": True,  # deny TodoWrite/TaskCreate/TaskUpdate: the ledger is the task list
     "classifier_model": "claude-opus-5-5",   # reads a question left as prose at a stop; decides choices
     "classifier_max_tokens": 8000,
@@ -168,6 +172,12 @@ def _closed_problem_msg(pid, status, actor):
 
 class LedgerError(Exception):
     """A rule was violated. The message is meant for the worker to read."""
+
+
+def _check_context_tokens(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise LedgerError("max_session_context_tokens must be an integer >= 0 (0 disables rotation), "
+                          f"not {value!r}")
 
 
 def _now():
@@ -348,6 +358,7 @@ class Ledger:
             raise LedgerError(f"permission_mode must be one of {PERMISSION_MODES[1:]} (or empty)")
         if cfg.get("verify_visibility") not in VERIFY_VISIBILITY:
             raise LedgerError(f"verify_visibility must be one of {VERIFY_VISIBILITY}")
+        _check_context_tokens(cfg.get("max_session_context_tokens"))
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         db = cls._connect(path)
         db.executescript(_SCHEMA)
@@ -1271,6 +1282,19 @@ class Ledger:
 
         return self._mutate(actor, "flag", apply)
 
+    def rotations(self):
+        """The watch's session rotations (fresh session instead of --resume), oldest first: their payloads."""
+        return [json.loads(e["payload"]) for e in self.events(etype="rotate")]
+
+    def rotation_line(self):
+        """One line for status / the report: how many rotations, and the last one's context size."""
+        rots = self.rotations()
+        if not rots:
+            return "rotations: 0"
+        last = rots[-1]
+        return (f"rotations: {len(rots)} (last: {last.get('context_tokens', 0)} context tokens, "
+                f"{last.get('why', '?')}, at the {last.get('how', '?')})")
+
     def record_watch_end(self, why, detail="", actor="watchdog"):
         """`beacon watch` stopped: why (e.g. "usage_limit") and the detail, as an event in the ledger."""
         return self._mutate(actor, "watch_end", lambda cur, seq: {"why": _clip(why, 100),
@@ -1338,6 +1362,8 @@ class Ledger:
             raise LedgerError(f"followup_policy must be one of {FOLLOWUP_POLICIES}")
         if key == "verify_visibility" and value not in VERIFY_VISIBILITY:
             raise LedgerError(f"verify_visibility must be one of {VERIFY_VISIBILITY}")
+        if key == "max_session_context_tokens":
+            _check_context_tokens(value)
 
         def apply(cur, seq):
             cfg = self._meta_read(cur, "config", {}) or {}

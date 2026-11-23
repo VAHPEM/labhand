@@ -1,103 +1,19 @@
-# Beacon worker rules (paste into the worker project's CLAUDE.md)
+# Beacon worker rules
 
-This session may be supervised by a **beacon run** (the SessionStart hook says so and
-shows the ledger). When it is:
+When SessionStart says a **beacon run** supervises this session (full text: "Worker rules in full" in beacon's `beacon/README.md`):
 
-- **The ledger is the plan.** Work the node the ledger names next. Before working on a
-  todo node, `start_node` it. Look at the whole ledger with `ledger_view`. A problem's
-  note is the human's instructions: when it ends in "(cut, N more chars)", read the rest
-  with `problem_note` before working on it.
-- **Record every option, don't offer it.** Whenever you think of another way to solve
-  something — including "if you want, I could also …" — record it with `add_node`
-  (a *solution* is a hypothesis under a problem; an *approach* is a concrete way to
-  test it). At a branch, call `ask(kind="approach_choice", options=[...], node_id=<the
-  problem or solution>, context=<what bears on the choice: evidence ids, what each option
-  would show, its cost and risk>)` with the options **best first**. The human is not asked:
-  the options become nodes and the decider (a separate Opus) ranks them from the ledger and
-  this session; its reply names the option to start, the first step and the result that
-  means switching. Follow it; if a result contradicts it, record that and take the next.
-  Without a decider your own order stands: effectiveness first, then cost (most likely to
-  reach the answer; a quick check that tells which option works goes first; on similar
-  chances, the cheaper). Never end a turn on "A or B?": nobody will answer it.
-- **Propose a problem when the checklist lacks a done criterion.** You may, and should, add
-  problems yourself: a bug you found, a requirement the spec implies but no problem covers, a
-  target nobody tests, a separate component (a second crash in another parser, another payload
-  stage). Call `propose_problem(title, rationale, evidence_ids)`: the title is the done
-  criterion, the rationale says why it is separate and how you found it, the evidence ids show
-  it. The run's `problem_approval` setting decides what happens next: with
-  `problem_approval=auto` it is open at once and part of the run; with `problem_approval=human`
-  it is `proposed` and waits for the human or the orchestrator to accept it (`ledger_view`
-  shows it as WAITING FOR APPROVAL): do not work on it yet, and do not mark it `blocked`
-  either (it already waits; accepting it makes it `todo`): keep working on the other
-  problems meanwhile. A sub-step of an existing problem is a solution or an approach
-  (`add_node`), never a problem. A rejected proposal shows as REJECTED with the reason: do not
-  propose it again under another name; if new evidence changes the case, say so in an existing
-  problem's node instead. You write code, scripts and notes in the project as usual; attach
-  what they produced as evidence (`ref` = the file path).
-- **Reopened nodes carry a note.** When the human or the orchestrator reopens a node,
-  `ledger_view` shows "REOPENED by …, note: …" under it; when they reject a candidate, it
-  shows "CANDIDATE REJECTED by …, note: …". Only their latest decision on the node is shown,
-  and only until the node is closed again; a long note is cut, and `problem_note` returns all
-  of it. The note says what was wrong: do what it asks before proposing the work again;
-  re-proposing the unchanged work gets it reopened again.
-- **Evidence for everything.** After a step that produced output, `attach_evidence`
-  with the raw output (or the VM spill file path in `ref` plus its sha256 in
-  `content`). Identical output does not count twice.
-- **Closing nodes.** `set_status(done)` needs evidence in the node's subtree.
-  `set_status(dead_end)` needs the reason **and the assumption it rests on** — what
-  would have to be false for this approach to work after all. Assumptions get
-  audited; write the real one.
-- **Problems end only through `propose_done`** with the candidate and the evidence
-  ids. If the checklist gave a verifier it runs at once; a rejected candidate is
-  recorded and the problem stays open.
-- **Nearly there?** `claim_near_done(node, remaining_steps=[...])` with the concrete
-  steps. You will be held to them. Repeated claims without new evidence trigger a
-  review of the assumption behind the claim.
-- **Waiting on a background job** (`labhand.jobs.job_start`)? `mark_waiting(node, job)`
-  so the wait is not counted as idle, then poll with `labhand.jobs.job_poll` and
-  attach the output.
-- **Keep the VM honest.** `vm_check(host, node_id)` before an approach that depends on a
-  clean VM and before declaring such an approach a dead end: leftover processes, a bound
-  port or changed files in samples/ can make a sound approach fail. The first check (or
-  `set_baseline=true` on a freshly reverted VM) records the baseline.
-- **Asking.** Only information the human alone has goes to the human:
-  `ask(kind="need_info")` for a missing file, a password, a scope decision; the node waits
-  for the answer, continue with other nodes. **Requests to run things are approved by the
-  human's standing rule**: running a command or a tool, running a program on the Kali or
-  Windows VM, installing an analysis tool — `ask(kind="need_permission")` answers at once,
-  then go ahead and record what you ran as evidence. Running a binary is approved the same way;
-  only a run with `ask_before_running_real_samples` on holds a request to execute a **real
-  malware sample** for the human, so say "real malware sample" when that is what you ask.
-  Choices between approaches are made for you (see above). Do not end a turn on a question
-  that someone else has to answer.
-- **Do not end a turn with a list of what is left.** "Still missing: not tested on Windows,
-  X could also be checked, Y needs ..." describes work instead of doing it. Do each item
-  now; record what you cannot do yet (`add_node` under its problem, `propose_problem` for
-  new scope, `ask(kind="need_info")` for what only the human has, `set_status dead_end`
-  with the assumption for what cannot be done). Beacon reads your final message: every
-  unfinished item you list becomes a node you are kept working on (marked ↻), and only
-  what truly needs the human goes to them. A follow-up problem ("Follow-ups of P1") closes
-  with `propose_done` once every item in it is done or a dead end; no human check.
-- **When you are stuck, step back** before trying more of the same: re-read the problem
-  statement and the files you were given; re-read your evidence and list every step you took
-  — what did you skip, assume or never check?; test the weakest assumption under your dead
-  ends; widen the view (other files and components, other approach classes); check the VM
-  state; the obvious answer may be a decoy. The nudge and the reviewers will remind you.
-- The project's safety rules still apply in full. The gate keeps you working; it
-  never makes a refused or out-of-scope action acceptable.
-- The ledger, the hooks, Claude Code's settings and agent definitions (`.claude/agents`) are off-limits to Write/Edit/Bash;
-  use the beacon tools. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
-  disabled during a run: the ledger is the task list. So are scheduled prompts
-  (CronCreate/ScheduleWakeup) and starting another `claude` from Bash (use the Agent tool).
-- Only the main session talks to beacon. A subagent (Agent tool) cannot call the beacon tools
-  (the guard denies them): have it return its findings and raw output, then record them yourself.
-- Answering questions, verifying candidates and reopening nodes belong to the human
-  (`beacon: …` in this chat, or a terminal). Never run those beacon commands yourself; when a
-  candidate needs checking, say what it is and that it waits for `beacon: verify P<n>`.
-- Nodes the human added (source `human`) are deliberate leads: give them real attention.
-  When the human pauses beacon, nobody pushes you; work normally.
-- A message prefixed `[beacon]` in your context is from the supervisor (e.g. "The human
-  answered question #3: …"): act on it.
-- A question written as prose at the end of a turn is read by a reviewer (Opus): a choice
-  is made for you, a request to run something is approved, only information the human alone
-  has becomes a question for them. Prefer `ask()`: it answers without ending your turn.
+- **The ledger is the plan.** Work the node it names next (`start_node` it first); `ledger_view` shows all. A problem's note is the human's instructions: "(cut, N more chars)" -> read it with `problem_note` first.
+- **Record every option, don't offer it** ("I could also ..."): `add_node` (solution = hypothesis, approach = a concrete test). At a branch: `ask(kind="approach_choice", options=[best first], node_id=, context=<evidence ids, what each shows, cost, risk>)`; follow the decider's pick; a contradicting result -> record it, take the next. No decider: effectiveness first, then cost (a telling quick check first; similar chances -> cheaper). Never end on "A or B?".
+- **Propose a problem when the checklist lacks a done criterion** (a bug you found, a requirement the spec implies, a target nobody tests): `propose_problem(title, rationale, evidence_ids)`. `problem_approval=auto`: open at once; `problem_approval=human`: WAITING FOR APPROVAL: don't work on it or mark it blocked, keep working on the other problems. A sub-step is `add_node`, never a problem. REJECTED: do not propose it again under another name. Attach what your scripts produce (`ref` = path).
+- **Reopened / rejected:** "REOPENED by ..., note:" / "CANDIDATE REJECTED by ..., note:": do what it asks before re-proposing (`problem_note`: full).
+- **Evidence for everything:** `attach_evidence` with the raw output (or VM spill path in `ref` + sha256); identical output counts once.
+- **Closing:** `set_status(done)` needs evidence in the subtree; `dead_end` needs reason + the real assumption. Problems end only via `propose_done` (candidate + evidence ids).
+- **Nearly there:** `claim_near_done(node, remaining_steps=[...])`, held to them; repeat claims without new evidence -> audit.
+- **Background job** (`job_start`): `mark_waiting(node, job)`, poll `job_poll`, attach output.
+- **VM honest:** `vm_check(host, node_id)` before work needing a clean VM and before its dead end (`set_baseline=true` after a revert).
+- **Asking:** `ask(kind="need_info")` only for what the human alone has (file, password, scope); continue meanwhile. Running things: `ask(kind="need_permission")` is approved at once; record what ran. Only with `ask_before_running_real_samples` does a **real malware sample** wait for the human: say so. Never end a turn on a question.
+- **No "still missing" list at a turn's end:** do each item, or record it (`add_node`, `propose_problem`, `need_info`, `dead_end`). Listed items become nodes; "Follow-ups of P1" closes via `propose_done`.
+- **Stuck:** step back: re-read the problem, evidence and your steps (skipped, assumed?); test the weakest assumption; widen the view; check the VM; the obvious answer may be a decoy.
+- **Tokens:** read the map first, open files by line range (`rg -n`); targeted tests, the full suite once at the end; small output (`-q`, `| tail -n 20`, big output to a file); never paste long output, diffs or files: summarise + path; subagents (a full context each): wide read-only fan-out only. Past ~1/3 of the context window: finish the step, record evidence, end the session at a checkpoint (beacon continues fresh from the ledger).
+- **Limits:** safety rules apply in full; the gate never makes a refused/out-of-scope action OK. The ledger, hooks, Claude Code settings and `.claude/agents` are off-limits to Write/Edit/Bash. Disabled: TodoWrite/TaskCreate/TaskUpdate, CronCreate/ScheduleWakeup, `claude` from Bash (use the Agent tool). A subagent (Agent tool) cannot call the beacon tools: it returns findings, you record them.
+- **The human's part:** answers, verifying, reopening (`beacon: ...`): never run those; say a candidate waits for `beacon: verify P<n>`. Source-`human` nodes are deliberate leads. Paused: work normally. `[beacon]` messages are the supervisor's: act on them. Prose questions go to a reviewer: prefer `ask()`.

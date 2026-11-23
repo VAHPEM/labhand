@@ -15,7 +15,11 @@ ignored) and the session is over. The watchdog sits outside Claude Code:
           only a human can move on (awaiting_human, budgets, lighthouse dry,
           possible refusal, integrity)
         the gate asked to rotate                 -> fresh session from the ledger
-                                                   (long contexts degrade)
+          (rotate_every forced continuations,      (long contexts degrade, and every turn
+          or the context reached                   re-reads the whole context: cost)
+          max_session_context_tokens)
+        the context passed 1.5x that, no Stop    -> the watch ends the session (SIGINT
+                                                   first) and starts a fresh one
 
 It uses the Claude Code CLI as a subprocess, the same engine the Agent SDK
 drives, so beacon stays dependency-free and the gate, lighthouse and guards run
@@ -41,8 +45,17 @@ from .ledger import Ledger
 
 FRESH_PROMPT = ("A beacon run supervises this session. Call ledger_view, then work the node the ledger "
                 "names next. Record evidence and close nodes through the beacon tools.")
+ROTATED_PROMPT = ("A beacon run supervises this session. It is a fresh session after a context rotation: the previous "
+                  "one grew too long and ended at a checkpoint. Call ledger_view, then continue from the ledger "
+                  "(open problems, evidence, notes) with the node it names next.")
 RESUME_PROMPT = ("The previous turn was cut off by an API error. Call ledger_view, then carry on with the "
                  "node you were working on.")
+
+ROTATE_WHYS = ("rotate", "context_rotate")   # gate decisions that end a session for a fresh one, not the run
+# A session past max_session_context_tokens is ended at its next Stop. Without a Stop before this multiple of the
+# threshold, the watch ends it itself (one turn can run long: tool loops, subagents' results).
+CONTEXT_CEILING_FACTOR = 1.5
+CONTEXT_FILE = "context.json"   # in the run dir: the running session's context size, read by the Stop gate
 
 FATAL = {"auth", "billing", "config", "disk"}
 RESUMABLE = {"rate_limit", "overloaded", "server_error", "timeout", "terminated"}
@@ -105,6 +118,49 @@ class SessionResult:
     api_retries: int = 0
     notices: list = field(default_factory=list)   # system/informational messages from Claude Code
     credential_expires_at: float = 0.0            # epoch seconds, 0 if Claude Code did not say
+    context_tokens: int = 0       # the session's context at its latest assistant message (see context_tokens())
+    context_ceiling: bool = False  # the runner ended it at CONTEXT_CEILING_FACTOR x max_session_context_tokens
+
+
+def context_tokens(usage):
+    """A session's context size from one assistant message's usage: everything the API read for that turn
+    (input_tokens + cache_read_input_tokens + cache_creation_input_tokens). 0 if there is no usage."""
+    if not isinstance(usage, dict):
+        return 0
+    n = 0
+    for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        try:
+            n += max(0, int(usage.get(k) or 0))
+        except (TypeError, ValueError):
+            pass
+    return n
+
+
+def write_context(run_dir, session_id, tokens, now=None):
+    """Record the running session's context size for the Stop gate (atomic replace; errors ignored)."""
+    path = os.path.join(run_dir, CONTEXT_FILE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"session": session_id, "tokens": int(tokens), "ts": now or time.time()}, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def read_context(run_dir, session_id):
+    """The context size the watch last saw for `session_id`, 0 if unknown (no watch, another session)."""
+    try:
+        with open(os.path.join(run_dir, CONTEXT_FILE), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or not session_id or d.get("session") != session_id:
+        return 0
+    try:
+        return max(0, int(d.get("tokens") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 # A rate limit makes the watch wait until the announced reset plus this margin.
@@ -278,6 +334,7 @@ class CliRunner:
         self.max_budget_usd, self.timeout_s, self.extra_args = max_budget_usd, timeout_s, list(extra_args)
         self.proc = None
         self.counter = 0
+        self.context_limit = 0   # max_session_context_tokens; the watch sets it before each session (0 = off)
 
     def command(self, prompt, resume=None):
         cmd = [self.claude, "-p", prompt, "--output-format", "stream-json", "--verbose"]
@@ -307,10 +364,14 @@ class CliRunner:
         found = _new_found()
 
         def reader(stream, log):
+            seen = 0
             for line in stream:
                 log.write(line)
                 log.flush()
                 _absorb(found, line)
+                if found["context_tokens"] != seen and found["session_id"]:
+                    seen = found["context_tokens"]
+                    write_context(self.run_dir, found["session_id"], seen)
 
         timed_out = False
         with open(stem + ".jsonl", "w", encoding="utf-8") as log, \
@@ -325,7 +386,7 @@ class CliRunner:
                                          start_new_session=True)
             t = threading.Thread(target=reader, args=(self.proc.stdout, log), daemon=True)
             t.start()
-            timed_out, gate_ended = self._wait(found)
+            timed_out, gate_ended, ceiling = self._wait(found)
             t.join(10)
             code = self.proc.returncode
             self.proc = None
@@ -334,11 +395,13 @@ class CliRunner:
                 stderr_tail = fh.read()[-2000:]
         except OSError:
             stderr_tail = ""
-        return _session_result(found, code, stderr_tail, timed_out, gate_ended, self.end_grace_s)
+        return _session_result(found, code, stderr_tail, timed_out, gate_ended, self.end_grace_s,
+                               context_ceiling=ceiling)
 
     def _wait(self, found):
-        """Wait for the session; -> (timed_out, gate_ended). Stops it on timeout_s (if set), or END_GRACE_S after
-        the gate's latest "allow" for this session if it has not exited by then."""
+        """Wait for the session; -> (timed_out, gate_ended, context_ceiling). Stops it on timeout_s (if set),
+        END_GRACE_S after the gate's latest "allow" for this session if it has not exited by then, or when its
+        context reaches CONTEXT_CEILING_FACTOR x context_limit (no Stop came to rotate it)."""
         deadline = None if self.timeout_s is None else time.monotonic() + float(self.timeout_s)
         path = os.path.join(self.run_dir, "decisions.jsonl")
         try:
@@ -349,19 +412,23 @@ class CliRunner:
         while True:
             try:
                 self.proc.wait(timeout=self.POLL_S)
-                return False, False
+                return False, False, False
             except subprocess.TimeoutExpired:
                 pass
             now = time.monotonic()
             if deadline is not None and now >= deadline:
                 self.stop()
-                return True, False
+                return True, False, False
+            limit = int(self.context_limit or 0)
+            if limit > 0 and found["context_tokens"] >= CONTEXT_CEILING_FACTOR * limit:
+                self.stop()
+                return False, False, True
             offset, allowed = _new_allow(path, offset, found.get("session_id") or "")
             if allowed:
                 allowed_at = now                    # the latest allow counts: each wake-up gets the full grace
             if allowed_at is not None and now - allowed_at >= self.end_grace_s:
                 self.stop()
-                return False, True
+                return False, True, False
 
     def stop(self):
         """SIGINT first (Claude Code ends the turn cleanly), then SIGTERM, then SIGKILL."""
@@ -390,7 +457,7 @@ class CliRunner:
 
 def _new_found():
     return {"session_id": "", "result": None, "retries": [], "notices": [], "expires": None, "errors": [],
-            "resets_at": 0.0}
+            "resets_at": 0.0, "context_tokens": 0}
 
 
 def _limit_reset(info):
@@ -415,6 +482,11 @@ def _absorb(found, line):
     if ev.get("session_id"):
         found["session_id"] = ev["session_id"]
     typ = ev.get("type")
+    if typ == "assistant" and not ev.get("parent_tool_use_id") and isinstance(ev.get("message"), dict):
+        # the main session's turn (a subagent's messages carry parent_tool_use_id and have their own context)
+        n = context_tokens(ev["message"].get("usage"))
+        if n:
+            found["context_tokens"] = n
     if typ == "system" and ev.get("subtype") == "api_retry":
         found["retries"].append(str(ev.get("error") or "unknown"))
     elif typ == "system" and ev.get("subtype") == "informational":
@@ -432,10 +504,14 @@ def _absorb(found, line):
             found["expires"] = ev["credential_expires_at"]
 
 
-def _session_result(found, code, stderr_tail="", timed_out=False, gate_ended=False, end_grace_s=0.0, now=None):
+def _session_result(found, code, stderr_tail="", timed_out=False, gate_ended=False, end_grace_s=0.0, now=None,
+                    context_ceiling=False):
     res = found["result"]
-    kind = "" if gate_ended else classify_end(res, found["retries"], code, stderr_tail, timed_out,
-                                              stream_errors=found["errors"])
+    kind = "" if (gate_ended or context_ceiling) else classify_end(res, found["retries"], code, stderr_tail,
+                                                                   timed_out, stream_errors=found["errors"])
+    if context_ceiling:
+        found["notices"].append(f"beacon: the session's context reached {found['context_tokens']} tokens with no "
+                                "Stop to rotate it, so beacon ended it (a fresh session continues from the ledger)")
     if gate_ended:
         found["notices"].append(f"beacon: the Stop gate had let this session stop; it was still running "
                                 f"{end_grace_s:.0f} s later (background work), so beacon ended it")
@@ -451,7 +527,8 @@ def _session_result(found, code, stderr_tail="", timed_out=False, gate_ended=Fal
         subtype=(res or {}).get("subtype", ""), cost_usd=float((res or {}).get("total_cost_usd") or 0.0),
         num_turns=int((res or {}).get("num_turns") or 0), text=str(text)[-2000:],
         reset_at=reset_at, reset_text=reset_text, api_retries=len(found["retries"]),
-        notices=found["notices"][:20], credential_expires_at=_epoch(found["expires"]))
+        notices=found["notices"][:20], credential_expires_at=_epoch(found["expires"]),
+        context_tokens=int(found["context_tokens"]), context_ceiling=bool(context_ceiling))
 
 
 def read_session_log(path, exit_code=0, now=None):
@@ -511,6 +588,7 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
     limited_total, limited_streak, limited_since = 0, 0, None
     warned = {}
     costs, resume = {}, None
+    rotations, rotated = 0, False
 
     def jlog(obj):
         obj = dict(obj, ts=clock())
@@ -565,7 +643,8 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
         path = write_report(L, Decision("allow", f"watchdog:{why}", report=detail), integrity)
         if integrity[0]:
             _notify(L, f"watch:{why}", path)
-        out = {"why": why, "sessions": sessions, "cost_usd": round(sum(costs.values()), 4), "detail": detail}
+        out = {"why": why, "sessions": sessions, "rotations": rotations, "cost_usd": round(sum(costs.values()), 4),
+               "detail": detail}
         jlog({"event": "end", **out, **({"deferred_signals": list(shield.deferred)} if shield.deferred else {})})
         if integrity[0]:
             try:
@@ -595,8 +674,15 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                 return end("max_cost", f"estimated ${sum(costs.values()):.2f}")
             seq0 = L.last_seq()
             sessions += 1
-            log(f"[beacon watch] session {sessions}" + (f" (resuming {resume})" if resume else " (fresh)"))
-            res = runner.run(RESUME_PROMPT if resume else FRESH_PROMPT, resume=resume)
+            limit = int(L.config().get("max_session_context_tokens") or 0)
+            try:
+                runner.context_limit = limit
+            except AttributeError:
+                pass
+            log(f"[beacon watch] session {sessions}" + (f" (resuming {resume})" if resume else
+                                                        " (fresh, after a rotation)" if rotated else " (fresh)"))
+            res = runner.run(RESUME_PROMPT if resume else ROTATED_PROMPT if rotated else FRESH_PROMPT, resume=resume)
+            rotated = False
             if res.session_id:  # a resumed session reports the conversation's running total
                 costs[res.session_id] = max(costs.get(res.session_id, 0.0), res.cost_usd)
             gate = _last_gate(L, seq0)
@@ -618,12 +704,27 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
             if off and gate is None:
                 return end("hooks_disabled", "Claude Code did not run the hooks in this session, so the beacon "
                                              "supervisor was absent. Its notice: " + off[:500])
-            if gate and gate.get("action") == "allow":
-                transient, no_gate = 0, 0
-                if gate.get("why") == "rotate":
-                    resume = None
-                    continue
+            gate_allow = bool(gate and gate.get("action") == "allow")
+            if gate_allow and gate.get("why") not in ROTATE_WHYS:
                 return end(f"gate_{gate.get('why')}")
+            if getattr(res, "context_ceiling", False) or gate_allow:
+                # A rotation: this session ends, a fresh one (no --resume) continues from the ledger. Not a
+                # failure; the fresh session counts toward max_sessions like any other new session.
+                transient, no_gate = 0, 0
+                rotations += 1
+                rot = {"n": sessions, "session": res.session_id,
+                       "context_tokens": int(getattr(res, "context_tokens", 0) or 0), "threshold": limit,
+                       "how": "stop" if gate_allow else "ceiling",
+                       "why": "context" if (not gate_allow or gate.get("why") == "context_rotate")
+                       else "forced_continuations"}
+                jlog({"event": "rotate", **rot})
+                if L.verify_integrity()[0]:
+                    L.record("rotate", rot, actor="watchdog")
+                log(f"[beacon watch] rotation {rotations}: session {res.session_id or '?'} ended at "
+                    f"{rot['context_tokens']} context tokens ({rot['why']}, at the {rot['how']}); "
+                    "the next session starts fresh from the ledger")
+                resume, rotated = None, True
+                continue
             if res.error_kind == "rate_limit":
                 limited_total += 1
                 limited_streak += 1

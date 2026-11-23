@@ -579,6 +579,15 @@ def on_stop(L, inp, lighthouse=None, now=None, classifier=None, rotate=False, fo
     if not L.workable():
         return finish("allow", "awaiting_human", lh=lh, report=(
             f"The worker's question was recorded as #{asked['qid']} ({asked['kind']})." if asked else ""))
+    ctx_limit = int(cfg.get("max_session_context_tokens") or 0)
+    if rotate and ctx_limit > 0 and session:
+        from .watchdog import read_context
+        ctx = read_context(L.dir, session)
+        if ctx >= ctx_limit:
+            return finish("allow", "context_rotate", lh=lh, report=(
+                f"Session {session} reached {ctx} context tokens (max_session_context_tokens = {ctx_limit}); "
+                "every turn re-reads the whole context, so the watchdog starts a fresh session that continues "
+                "from the ledger."))
     if rotate and int(cfg["rotate_every"]) > 0 and session and \
             int((g.get("session_forced", {}) or {}).get(session, 0)) >= int(cfg["rotate_every"]):
         return finish("allow", "rotate", lh=lh, report=(

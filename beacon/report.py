@@ -28,7 +28,7 @@ def render_report(L, decision=None, integrity=None):
     lines.append(f"Ledger integrity: {'OK' if ok else 'FAILED'} — {why}")
     done = sum(p["status"] == "done" for p in probs)
     lines += [f"Problems: {done}/{len(probs)} done. Gate: {g['stops']} stops, {g['forced']} forced "
-              f"continuations, {g['lighthouse_calls']} lighthouse calls.", ""]
+              f"continuations, {g['lighthouse_calls']} lighthouse calls. Watch {L.rotation_line()}.", ""]
 
     near = L.near_done_nodes()
     if near:
