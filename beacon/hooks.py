@@ -408,6 +408,23 @@ def _remember_session(run, inp):
 
 
 # ---------------------------------------------------------------- SessionStart
+ROTATION_CONTEXT = (
+    "This is a FRESH session after a context rotation: the previous session of this run ({tokens} context tokens) "
+    "was ended {how}, {why}. Nothing of its conversation is "
+    "here. Continue from the ledger: the open problems, their evidence and notes (ledger_view, problem_note), "
+    "and the files in the project; re-read only what the next step needs.")
+
+
+def _pending_rotation(L):
+    """The watch's latest rotation if no session has started since it (this session is its fresh one)."""
+    rots = L.events(etype="rotate")
+    if not rots:
+        return None
+    if L.events(since_seq=rots[-1]["seq"], etype="session_start"):
+        return None
+    return json.loads(rots[-1]["payload"])
+
+
 def session_start(run, inp):
     _remember_session(run, inp)
     L = Ledger.open(run)
@@ -418,6 +435,7 @@ def session_start(run, inp):
             ctx = (f"A beacon run is configured for this session, but its ledger failed the integrity "
                    f"check ({why}). Tell the human and do not write to the ledger.")
             return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}
+        rotation = _pending_rotation(L) if src in ("", "startup") else None
         L.record("session_start", {"session": inp.get("session_id"), "source": src})
         answered = [q for q in L.questions("answered") if not q["delivered"]]
         parts = [
@@ -428,6 +446,13 @@ def session_start(run, inp):
             "propose_done, claim_near_done, ask, mark_waiting, vm_check, propose_problem.",
             "", _tree_for_start(L),
         ]
+        if rotation is not None:
+            parts[1:1] = [ROTATION_CONTEXT.format(tokens=rotation.get("context_tokens") or "?",
+                                                  how="at its Stop" if rotation.get("how") == "stop"
+                                                  else "by the watch (no Stop came)",
+                                                  why="after its forced-continuation budget (rotate_every)"
+                                                  if rotation.get("why") == "forced_continuations" else
+                                                  "because every turn re-reads the whole context")]
         for q in answered:
             parts.append(f"The human answered question #{q['id']} ({q['kind']}): {q['answer']}")
         if answered:

@@ -120,7 +120,8 @@ def view(L, words, opener=None):
         return _clip(f"Run: {L.title()}" + ("   (PAUSED)" if h.get("paused") else "") + "\n"
                      + L.render_tree(max_evidence=1)
                      + f"\n\ngate: {g['stops']} stops, {g['forced']} forced, stall {g['stall']}, idle {g['idle']}, "
-                       f"lighthouse {g['lighthouse_calls']} calls; last decision {g['last_decision'] or '-'}")
+                       f"lighthouse {g['lighthouse_calls']} calls; last decision {g['last_decision'] or '-'}"
+                       f"\nwatch: {L.rotation_line()}")
     if cmd == "show":
         if len(words) < 2:
             raise LedgerError("usage: beacon: show NODE   (e.g. beacon: show P1.A2)")

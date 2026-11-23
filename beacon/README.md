@@ -409,6 +409,30 @@ python3 -m beacon watch --run ~/beacon-runs/fo13 --cwd ~/ctf/fo13          # run
   watchdog prints a note when none is set.
 - **Rotation.** Under the watchdog the gate ends a session after `rotate_every` (15) forced
   continuations; the next session starts fresh with the ledger injected by SessionStart.
+- **Context rotation: `max_session_context_tokens`** (ledger config, default 300000; 0 disables; it must be
+  an integer >= 0, checked when the run is created and on `beacon config max_session_context_tokens=N`). Why:
+  every turn re-reads the whole context (cache reads still count against the usage limit), so a session costs
+  more per turn the longer it runs (measured 2026-11-22: one worker session grew to 658k tokens of context and
+  cost ~37 USD-equivalent alone). The flow:
+  1. The runner reads the worker's stream-json; a session's context size is its latest main-session assistant
+     message's `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (a subagent's messages
+     carry `parent_tool_use_id`, have their own context and are not counted). It writes the size to
+     `<run>/context.json` (`{"session", "tokens", "ts"}`) for the Stop gate.
+  2. At the worker's next Stop with the context at or past the threshold, the gate allows the stop with why
+     `context_rotate` instead of blocking. Only under the watchdog: an interactive session is never rotated.
+     The terminal decisions (no open problems, waiting on you, the budgets) come first.
+  3. If no Stop comes before 1.5x the threshold (`CONTEXT_CEILING_FACTOR`, e.g. a long tool loop), the runner
+     ends the session the way it stops one today: SIGINT first, then SIGTERM, then SIGKILL of its process group.
+  4. Either way the watch starts the next session FRESH (no `--resume`) with a prompt that says so, and the
+     SessionStart hook adds, once, that it continues from the ledger (open problems, evidence, notes) after a
+     rotation. Each rotation (this one and `rotate_every`'s) is a `watch.jsonl` line `{"event": "rotate",
+     "n", "session", "context_tokens", "threshold", "how": "stop"|"ceiling", "why": "context"|
+     "forced_continuations"}` and a ledger event `rotate` (actor `watchdog`); `beacon status`, `beacon: status`
+     and `REPORT.md` show `rotations: N (last: ...)`, and the watch's end line carries `rotations`.
+
+  A rotation is not a failure: it resets the failure counters and waits for nothing. The fresh session counts
+  toward `--max-sessions` exactly like any other new session (one each); rate-limited sessions remain the only
+  ones that do not count.
 - **Never `--bare`**: bare mode skips the project's hooks and `.mcp.json`, i.e. the supervisor.
   If two sessions end without any gate decision, the watchdog stops with `no_gate`.
 - **Hooks need the organization's settings (measured, Claude Code 2.1.322).** At startup Claude
@@ -663,3 +687,127 @@ measured 2026-11-16). The watchdog treats that as a pause:
   sandbox the hooks were off (see above), so check them in your first interactive run.
 - **Not measured yet.** Thresholds (`k_stall=4`, `k_idle=2`, budgets) are starting
   points; calibrate them on real runs.
+
+## Worker rules in full (the long form of `beacon/WORKER.md`)
+
+Setup writes `beacon/WORKER.md` into the worker project's CLAUDE.md between
+`<!-- beacon:worker-rules:begin -->` and `<!-- beacon:worker-rules:end -->`. That block is loaded on every worker
+turn, so it is kept short (at most 4 KB, checked by `tests/beacon/test_worker_rules.py`); it states the same
+rules as the text below, which is their full wording. The token rules (the block's "Tokens" item) came with the
+short form.
+
+### Token rules (every worker turn re-reads its whole context)
+
+- Read the map first; open files by the line ranges you need (`rg -n`, then read that range), never whole large
+  files.
+- Run targeted tests (`pytest -k <keyword>` / one file) while iterating; the whole suite once at the end.
+- Keep tool output small: `-q`, `| tail -n 20`; write big output to a file and read only the part you need.
+- Do not paste long outputs, diffs or files back into messages or evidence; summarise and point to the path.
+- Subagents start cold and cost a full context each: only for wide read-only fan-out, never for small lookups.
+- When the context is past about one third of the window, finish the current step, record evidence in the ledger
+  and end the session at a checkpoint: beacon resumes in a fresh session from the ledger (under the watchdog it
+  also rotates the session itself at `max_session_context_tokens`, see "Context rotation" above).
+
+### The rules, full wording
+
+This session may be supervised by a **beacon run** (the SessionStart hook says so and
+shows the ledger). When it is:
+
+- **The ledger is the plan.** Work the node the ledger names next. Before working on a
+  todo node, `start_node` it. Look at the whole ledger with `ledger_view`. A problem's
+  note is the human's instructions: when it ends in "(cut, N more chars)", read the rest
+  with `problem_note` before working on it.
+- **Record every option, don't offer it.** Whenever you think of another way to solve
+  something — including "if you want, I could also …" — record it with `add_node`
+  (a *solution* is a hypothesis under a problem; an *approach* is a concrete way to
+  test it). At a branch, call `ask(kind="approach_choice", options=[...], node_id=<the
+  problem or solution>, context=<what bears on the choice: evidence ids, what each option
+  would show, its cost and risk>)` with the options **best first**. The human is not asked:
+  the options become nodes and the decider (a separate Opus) ranks them from the ledger and
+  this session; its reply names the option to start, the first step and the result that
+  means switching. Follow it; if a result contradicts it, record that and take the next.
+  Without a decider your own order stands: effectiveness first, then cost (most likely to
+  reach the answer; a quick check that tells which option works goes first; on similar
+  chances, the cheaper). Never end a turn on "A or B?": nobody will answer it.
+- **Propose a problem when the checklist lacks a done criterion.** You may, and should, add
+  problems yourself: a bug you found, a requirement the spec implies but no problem covers, a
+  target nobody tests, a separate component (a second crash in another parser, another payload
+  stage). Call `propose_problem(title, rationale, evidence_ids)`: the title is the done
+  criterion, the rationale says why it is separate and how you found it, the evidence ids show
+  it. The run's `problem_approval` setting decides what happens next: with
+  `problem_approval=auto` it is open at once and part of the run; with `problem_approval=human`
+  it is `proposed` and waits for the human or the orchestrator to accept it (`ledger_view`
+  shows it as WAITING FOR APPROVAL): do not work on it yet, and do not mark it `blocked`
+  either (it already waits; accepting it makes it `todo`): keep working on the other
+  problems meanwhile. A sub-step of an existing problem is a solution or an approach
+  (`add_node`), never a problem. A rejected proposal shows as REJECTED with the reason: do not
+  propose it again under another name; if new evidence changes the case, say so in an existing
+  problem's node instead. You write code, scripts and notes in the project as usual; attach
+  what they produced as evidence (`ref` = the file path).
+- **Reopened nodes carry a note.** When the human or the orchestrator reopens a node,
+  `ledger_view` shows "REOPENED by …, note: …" under it; when they reject a candidate, it
+  shows "CANDIDATE REJECTED by …, note: …". Only their latest decision on the node is shown,
+  and only until the node is closed again; a long note is cut, and `problem_note` returns all
+  of it. The note says what was wrong: do what it asks before proposing the work again;
+  re-proposing the unchanged work gets it reopened again.
+- **Evidence for everything.** After a step that produced output, `attach_evidence`
+  with the raw output (or the VM spill file path in `ref` plus its sha256 in
+  `content`). Identical output does not count twice.
+- **Closing nodes.** `set_status(done)` needs evidence in the node's subtree.
+  `set_status(dead_end)` needs the reason **and the assumption it rests on** — what
+  would have to be false for this approach to work after all. Assumptions get
+  audited; write the real one.
+- **Problems end only through `propose_done`** with the candidate and the evidence
+  ids. If the checklist gave a verifier it runs at once; a rejected candidate is
+  recorded and the problem stays open.
+- **Nearly there?** `claim_near_done(node, remaining_steps=[...])` with the concrete
+  steps. You will be held to them. Repeated claims without new evidence trigger a
+  review of the assumption behind the claim.
+- **Waiting on a background job** (`labhand.jobs.job_start`)? `mark_waiting(node, job)`
+  so the wait is not counted as idle, then poll with `labhand.jobs.job_poll` and
+  attach the output.
+- **Keep the VM honest.** `vm_check(host, node_id)` before an approach that depends on a
+  clean VM and before declaring such an approach a dead end: leftover processes, a bound
+  port or changed files in samples/ can make a sound approach fail. The first check (or
+  `set_baseline=true` on a freshly reverted VM) records the baseline.
+- **Asking.** Only information the human alone has goes to the human:
+  `ask(kind="need_info")` for a missing file, a password, a scope decision; the node waits
+  for the answer, continue with other nodes. **Requests to run things are approved by the
+  human's standing rule**: running a command or a tool, running a program on the Kali or
+  Windows VM, installing an analysis tool — `ask(kind="need_permission")` answers at once,
+  then go ahead and record what you ran as evidence. Running a binary is approved the same way;
+  only a run with `ask_before_running_real_samples` on holds a request to execute a **real
+  malware sample** for the human, so say "real malware sample" when that is what you ask.
+  Choices between approaches are made for you (see above). Do not end a turn on a question
+  that someone else has to answer.
+- **Do not end a turn with a list of what is left.** "Still missing: not tested on Windows,
+  X could also be checked, Y needs ..." describes work instead of doing it. Do each item
+  now; record what you cannot do yet (`add_node` under its problem, `propose_problem` for
+  new scope, `ask(kind="need_info")` for what only the human has, `set_status dead_end`
+  with the assumption for what cannot be done). Beacon reads your final message: every
+  unfinished item you list becomes a node you are kept working on (marked ↻), and only
+  what truly needs the human goes to them. A follow-up problem ("Follow-ups of P1") closes
+  with `propose_done` once every item in it is done or a dead end; no human check.
+- **When you are stuck, step back** before trying more of the same: re-read the problem
+  statement and the files you were given; re-read your evidence and list every step you took
+  — what did you skip, assume or never check?; test the weakest assumption under your dead
+  ends; widen the view (other files and components, other approach classes); check the VM
+  state; the obvious answer may be a decoy. The nudge and the reviewers will remind you.
+- The project's safety rules still apply in full. The gate keeps you working; it
+  never makes a refused or out-of-scope action acceptable.
+- The ledger, the hooks, Claude Code's settings and agent definitions (`.claude/agents`) are off-limits to Write/Edit/Bash;
+  use the beacon tools. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
+  disabled during a run: the ledger is the task list. So are scheduled prompts
+  (CronCreate/ScheduleWakeup) and starting another `claude` from Bash (use the Agent tool).
+- Only the main session talks to beacon. A subagent (Agent tool) cannot call the beacon tools
+  (the guard denies them): have it return its findings and raw output, then record them yourself.
+- Answering questions, verifying candidates and reopening nodes belong to the human
+  (`beacon: …` in this chat, or a terminal). Never run those beacon commands yourself; when a
+  candidate needs checking, say what it is and that it waits for `beacon: verify P<n>`.
+- Nodes the human added (source `human`) are deliberate leads: give them real attention.
+  When the human pauses beacon, nobody pushes you; work normally.
+- A message prefixed `[beacon]` in your context is from the supervisor (e.g. "The human
+  answered question #3: …"): act on it.
+- A question written as prose at the end of a turn is read by a reviewer (Opus): a choice
+  is made for you, a request to run something is approved, only information the human alone
+  has becomes a question for them. Prefer `ask()`: it answers without ending your turn.
