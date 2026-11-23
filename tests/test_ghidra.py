@@ -366,8 +366,12 @@ _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_ghidra_documented():
+    # CLAUDE.md is the compact entry point (one line per tool group); the full table with
+    # the signature lives in docs/TOOLS.md (slimmed 2026-11-23)
     claude = (_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "linux_ghidra(" in claude and "_GHIDRA_HEADLESS" in claude
+    assert "linux_ghidra" in claude and "_GHIDRA_HEADLESS" in claude
+    tools_doc = (_ROOT / "docs" / "TOOLS.md").read_text(encoding="utf-8")
+    assert "linux_ghidra(" in tools_doc and "_GHIDRA_HEADLESS" in tools_doc
     assert "GHIDRA_HEADLESS" in (_ROOT / ".env.example").read_text(encoding="utf-8")
     skill = (_ROOT / "skills" / "binary-analysis" / "SKILL.md").read_text(encoding="utf-8")
     assert "linux_ghidra" in skill

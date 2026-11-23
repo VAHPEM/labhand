@@ -374,3 +374,35 @@ cells. Menu-word queries cost the most elsewhere: `Cancel`/`Log` returned ~180 m
 | an app came to the front unexpectedly | `launch_app` with a document URL activates the app; launch without URLs, then open the document another way |
 | `security_prompt_protected` | input would land on a macOS security / consent prompt; that is the person's call |
 | daemon questions | `cua-driver status` (socket, pid, permission mode, policies), `cua-driver doctor` |
+
+## Summary (moved from CLAUDE.md, 2026-11-23)
+
+The lab Mac itself (observe windows, click, type, scroll, drag, menus, clipboard; in the
+background) is driven by **Cua Driver** (trycua/cua, MIT) pinned to `cua-driver-rs-v0.53.2`,
+not by labhand's Python code. Full guide: `docs/MAC-HOST.md`; worker skill: `mac-host`.
+- **Getting it:** ccbridge `--allow-mac` + the exclusive resource `mac-desktop`; beacon adds a
+  project MCP server `labhand-mac` = `LABHAND_MAC_MCP_COMMAND` (JSON argv) or
+  `~/.local/bin/cua-driver mcp`. Tools appear as `mcp__labhand-mac__<tool>`
+  (`get_window_state`, `click`, `type_text`, `set_value`, `press_key`, `hotkey`, `scroll`,
+  `drag`, `launch_app`, `invoke_menu`, `list_apps`, `list_windows`, `clipboard_read/_write`, …).
+- **Token tips:** the full `tools/list` is 61 tools / 41,242 cl100k; load only the schemas you
+  need (`ToolSearch select:mcp__labhand-mac__get_window_state,…`; the 14 core tools = 14,796).
+  `cua-driver mcp` cannot filter its list (a user policy can, but only in `--direct` or a
+  private daemon: docs/MAC-HOST.md §4). Observe with `include_screenshot:false`, narrow with
+  `query` / `max_elements`, re-read with `since:"latest"`; the tree is repeated in
+  `structuredContent`, so a result is ~2x its text.
+- **Deferred definitions (live E2E 2026-11-19):** Claude Code shows the 61 tools by name only;
+  load just the step's tools in one `ToolSearch select:` call (never the whole list), so the
+  default argv needs no policy filter (docs/MAC-HOST.md §6b).
+- **Permissions:** CuaDriver.app's daemon holds Accessibility + Screen Recording and
+  `cua-driver mcp` proxies to it. Residual (Ve's choice): `/usr/local/bin/node` (Desktop
+  Commander, responsible process of every ccbridge worker) also holds Accessibility + Screen
+  Recording + PostEvent, so any process under Desktop Commander can drive the Mac;
+  `--allow-mac` picks who gets the tools, it is **not** an OS boundary.
+- **Install / update:** only `python scripts/install_cua_driver.py` (pinned SHA256, signature
+  `com.trycua.driver` / team `YCK386LBJ7`, spctl, idempotent); `--check` is a read-only report.
+  Telemetry is off (persisted); never run `cua-driver update`.
+- **Gate (measured 2026-11-18, `~/.ccbridge/reviews/mac-gate/GATE.md`):** tree-only observation
+  1.1k-2.3k tokens of text per window; MCP medians observe 44 ms, type 20 chars 411 ms, pixel
+  click 696 ms; element click on TextEdit's text area fails (AXPress -25206) while `type_text`
+  by element works; cursor and frontmost app never changed.
