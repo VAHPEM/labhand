@@ -18,7 +18,7 @@ without a virtualenv. Only the worker-facing MCP server needs the `mcp` package.
 | `ledger.py` | SQLite ledger: problems (from the checklist) → solutions (hypotheses) → approaches, evidence (de-duplicated by content hash), questions for the human, and a hash-chained event log with a state digest (tamper-evident). Enforces the rules: no deletion; `done` needs own evidence; `dead_end` needs reason **and** assumption; a problem is done only through verification. |
 | `gate.py` | The Stop decision. Reads the ledger, not the worker's prose. Escalation: nudge → lighthouse → stop with a report. Budgets (soft, hard, one near-done extension), stall/idle counters, waiting jobs, refusals routed to the human. |
 | `lighthouse.py` | Fresh-context reviewer via the Messages API (no tools, no transcript). Answers: which dead ends rest on a doubtful assumption, which approach classes are missing, which done claims are weak. Only proposes; vague or duplicate suggestions are dropped. |
-| `hooks.py` | Claude Code hook entry points: `stop`, `session-start`, `pre-tool-use` (guards the ledger, settings, internal task tools, the human's CLI commands, scheduled prompts, nested `claude`, beacon's own MCP tools in a subagent, optional no-web), `post-tool-use` (activity hash), `stop-failure` (log + notify), `user-prompt-submit` (chat commands). Each shows a one-line `beacon ▸ …` message in the chat. Fail-open. |
+| `hooks.py` | Claude Code hook entry points: `stop`, `session-start`, `pre-tool-use` (guards the ledger, settings, internal task tools, the human's CLI commands, scheduled prompts, nested `claude`, beacon's own MCP tools in a subagent, optional no-web), `post-tool-use` (activity hash), `stop-failure` (log + notify), `user-prompt-submit` (chat commands). Each shows a one-line `beacon ▸ …` message in the chat. Fail-open, except the pre-tool-use guard: a crash there refuses the call. |
 | `chat.py` | `beacon: …` commands typed in the Claude Code chat (`beacon: help` lists them); `#N <text>` answers question N. |
 | `board.py` | The visual graph: `<run>/graph.html`, self-contained (no CDN), statuses as colours + symbols, details per node, what waits on you, recent stops; rewritten by the hooks after each change once opened, and reloads itself while "live" is ticked. |
 | `logview.py` | `beacon log` (each stop: what Claude Code said + the exact reply beacon sent) and `beacon transcript` (Claude Code's own session log, readable), both with `--follow`. |
@@ -504,7 +504,26 @@ measured 2026-11-16). The watchdog treats that as a pause:
 - **Tamper-evident, not tamper-proof.** The worker runs as your OS user. The PreToolUse
   guard blocks the obvious routes (Write/Edit into the run dir or the beacon package,
   Bash commands naming the ledger, `.claude/settings*`, `.mcp.json`); the state digest
-  catches the rest. Only the main session talks to beacon: a subagent inherits the `mcp__beacon`
+  catches the rest. **Protected paths** (the run dir, the beacon package, `.claude/settings.json`,
+  `settings.local.json`, `beacon-setup.json`, `.claude/beacon`, any `.mcp.json`) are guarded on
+  resolved write targets, not substrings: the same Bash parser as for agent definitions (below) follows
+  `cd`/`pushd` in the command and the session `cwd`, expands globs (`*`, `?`, `[...]`) against the disk
+  (bounded: 5000 directory entries per pattern, 20000 per call; past that a glob write target is
+  refused) and also matches a glob component against the protected names themselves (so a run dir that
+  does not exist yet still counts; a glob matches a leading `.` only literally, as in the shell), brace
+  lists, `~`/`$HOME`, `..` and symlinks, and refuses a command when a redirection target, a write
+  command's operand or another MCP server's path argument lies under a protected path. Removing or
+  moving a directory that holds one (`rm -rf ~/beacon-runs`, `rm -rf .claude`, `find ~ -delete`) is
+  refused too. Interpreter code (`python -c`, `perl -e`, `node -e`, `ruby -e`, `osascript -e`, a heredoc
+  fed to one) that writes and mentions any fragment of a protected name (`.mcp.`, `settings.local`,
+  `settings.`, `beacon-run`, the run id) is refused conservatively, with the reason in the message.
+  Reading stays as before: the literal-name check refuses a Bash command that names the ledger or the
+  settings, a resolved read (`cd .claude && cat settings.local.json`) passes, and the Read tool is
+  always allowed. If the guard itself fails on a call it refuses that call (fails closed). **This is a
+  text-level guard, not a sandbox**: a script file, a name assembled from fragments it does not list,
+  a variable computed at run time or a program it does not know can still write there. For an
+  OS-level boundary use Claude Code's sandbox (`sandbox` in settings; ccbridge enables it for `--mast`
+  tasks); the guard is the layer that holds when beacon runs without it. Only the main session talks to beacon: a subagent inherits the `mcp__beacon`
   tools, and the guard denies every one of them when the hook input carries an `agent_id` (set only
   for a subagent's call; a session started with an agent option has `agent_type` alone and is the
   main session). Agent definitions are off-limits too: one can carry `permissionMode:
@@ -798,7 +817,8 @@ shows the ledger). When it is:
 - The project's safety rules still apply in full. The gate keeps you working; it
   never makes a refused or out-of-scope action acceptable.
 - The ledger, the hooks, Claude Code's settings and agent definitions (`.claude/agents`) are off-limits to Write/Edit/Bash;
-  use the beacon tools. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
+  use the beacon tools. The guard resolves `cd`, globs, `~`, `..` and symlinks, but it is a text-level
+  check, not a sandbox: do not try spellings around it. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
   disabled during a run: the ledger is the task list. So are scheduled prompts
   (CronCreate/ScheduleWakeup) and starting another `claude` from Bash (use the Agent tool).
 - Only the main session talks to beacon. A subagent (Agent tool) cannot call the beacon tools

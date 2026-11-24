@@ -15,10 +15,11 @@ ralph-loop plugin lacked.
 
 FAIL-OPEN: any exception inside a hook is logged to <run>/hook-errors.log and the
 hook exits 0 with no output, i.e. the stop is allowed / the tool runs. A broken
-supervisor must never turn into an infinite, money-burning loop.
+supervisor must never turn into an infinite, money-burning loop. One exception: the
+PreToolUse guard itself (`guard`) fails CLOSED: if it raises, pre_tool_use logs it and
+refuses that one tool call (GUARD_CRASHED), since allowing it would disarm the guard.
 """
 import fnmatch
-import glob
 import json
 import os
 import re
@@ -554,11 +555,61 @@ def _path_forms(path, cwd):
     try:
         forms.add(os.path.realpath(p))
         if _GLOB.search(p) and _UNKNOWN not in p:
-            for g in glob.glob(p)[:200]:
+            for g in _capped_glob(os.path.normpath(p)):
                 forms.add(os.path.realpath(g))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     return forms
+
+
+_GLOB_STATE = {"budget": 0, "cache": {}}     # per guard() call: directory entries left to read, results
+
+
+def _reset_glob_state(budget=20000):
+    _GLOB_STATE["budget"] = budget
+    _GLOB_STATE["cache"] = {}
+
+
+_reset_glob_state()
+
+
+def _capped_glob(pattern, max_out=200, max_scan=5000):
+    """glob.glob for an absolute pattern, with a bound on the directory entries it reads, per pattern and per
+    guard() call (the hook runs on every Bash call: a `*` over a huge directory must not stall it), and on the
+    matches it returns. Hidden entries match only a component that starts with `.`, as in the shell. Past a
+    bound it returns what it has (a protected-path glob is still matched by its pattern)."""
+    cache = _GLOB_STATE["cache"]
+    if pattern not in cache:
+        cache[pattern] = _capped_glob_scan(pattern, max_out, min(max_scan, _GLOB_STATE["budget"]))
+    return cache[pattern]
+
+
+def _capped_glob_scan(pattern, max_out, max_scan):
+    cur, scanned = ["/"], 0
+    for part in pattern.split("/")[1:]:
+        if not part:
+            continue
+        nxt = []
+        if not _GLOB.search(part):
+            nxt = [os.path.join(c, part) for c in cur if os.path.lexists(os.path.join(c, part))]
+        else:
+            for c in cur:
+                try:
+                    with os.scandir(c) as it:
+                        for e in it:
+                            scanned += 1
+                            _GLOB_STATE["budget"] -= 1
+                            if scanned > max_scan:
+                                return nxt[:max_out]
+                            if (part.startswith(".") or not e.name.startswith(".")) and \
+                                    fnmatch.fnmatchcase(e.name, part):
+                                nxt.append(os.path.join(c, e.name))
+                except OSError:
+                    continue
+        cur = nxt[:max_out]
+        if not cur:
+            return []
+    return cur
 
 
 def is_agent_definition(path, cwd=None):
@@ -613,6 +664,9 @@ _CODE_WRITE = re.compile(r"\b(?:write\w*|writelines|dump|copy\w*|move|rename\w*|
                          r"call|check_call|check_output|exec\w*|spawn\w*|chmod\w*|append\w*|output\w*|"
                          r"put\w*|save\w*|create\w*|open\w*|mv|cp|install)\b|>")
 _READ_OPEN_ONLY = re.compile(r"\bopen\s*\(([^()]*)\)")
+# a write mode as an argument of its own (`'w'`, `"a+"`; perl `">"`, `">file"`, `"+<"`), or `mode=`: not the
+# `'+'` between two concatenated string literals
+_OPEN_MODE = re.compile(r"(?:^|,)\s*['\"](?:[rbt]*[wax+][rbt+]*['\"]|\+?>|\+<)|mode")
 
 
 def _expand_vars(word, env):
@@ -679,29 +733,189 @@ def _code_writes(code, cwd):
             if any(is_agent_definition(w, cwd) for w in _braces(m.group(0))):
                 names_one = True
                 break
-    if not names_one or not _CODE_WRITE.search(code):
+    return names_one and _code_has_write(code)
+
+
+def _code_has_write(code):
+    """Does interpreter code contain a write operation (an `open(...)` with no write mode does not count)?"""
+    if not _CODE_WRITE.search(code):
         return False
-    stripped = _READ_OPEN_ONLY.sub(lambda m: "" if not re.search(r"['\"][rbt]*[wax+][rbt+]*['\"]|mode", m.group(1))
-                                   else m.group(0), code)
+    stripped = _READ_OPEN_ONLY.sub(lambda m: "" if not _OPEN_MODE.search(m.group(1)) else m.group(0), code)
     return bool(_CODE_WRITE.search(stripped))
+
+
+# ---- what a command must not write: one parser, two policies (agent definitions; beacon's protected paths)
+_DESTRUCTIVE = {"rm", "rmdir", "unlink", "shred", "srm", "mv", "gmv"}       # an ancestor operand counts too
+_RECURSIVE_ATTR = {"chmod", "chown", "chgrp", "chflags", "xattr", "setfacl"}  # ... with -R
+_SETTINGS_NAMES = tuple(n.lower() for n in PROTECTED_NAMES) + ("beacon",)   # protected under a .claude directory
+_CODE_FRAGMENTS = (".mcp.", "settings.local", "settings.", "beacon-run")    # interpreter code: refused with a write
+
+
+class _AgentsPolicy:
+    """Targets inside a `.claude/agents` directory (see AGENTS_DENIED)."""
+    why = None
+
+    def hit(self, w, cwd):
+        return is_agent_definition(w, cwd)
+
+    def ancestor(self, w, cwd, names=None):
+        return False                        # removing agent definitions grants nothing
+
+    def cwd_hit(self, cwd):
+        return is_agent_definition(cwd)
+
+    def code(self, code, cwd):
+        return _code_writes(code, cwd)
+
+    def raw(self, cmd):
+        return bool(_CODE_AGENTS.search(cmd))
+
+
+_AGENTS = _AgentsPolicy()
+
+
+def _comp_match(comp, name, unknown_ok):
+    """Does path component `comp` (maybe a glob, maybe holding an unresolved variable) match `name`?"""
+    c = comp.lower()
+    if _UNKNOWN in c:
+        return unknown_ok
+    if c == name:
+        return True
+    # a shell glob matches a leading dot only literally (`*` is not `.mcp.json`)
+    return bool(_GLOB.search(c)) and (c.startswith(".") or not name.startswith(".")) and \
+        fnmatch.fnmatchcase(name, c)
+
+
+class _ProtectedPolicy:
+    """beacon's protected paths as resolved write targets: inside a root (the run dir, the beacon package),
+    `.claude/settings.json|settings.local.json|beacon-setup.json|beacon`, any `.mcp.json`. A target is tested
+    as written (after `~`/`$HOME`, `cd`, `..`), with its symlinks resolved, and by what its glob matches on
+    disk; a glob component is also matched against the protected names themselves (so a glob that matches
+    nothing yet, or a run dir that does not exist yet, still counts). `why` says what matched first."""
+
+    def __init__(self, roots):
+        self.roots = [os.path.normpath(r) for r in roots or () if isinstance(r, str) and r.startswith("/")]
+        self.rcomps = [r.lower().rstrip("/").split("/") for r in self.roots]
+        frags = list(_CODE_FRAGMENTS)
+        if self.roots and len(os.path.basename(self.roots[0])) >= 8:
+            frags.append(os.path.basename(self.roots[0]))           # the run id
+        self.frags = tuple(f.lower() for f in frags)
+        self.paths = {v for r in self.roots for v in _variants(r)}
+        self.why = None
+
+    def _note(self, why):
+        if self.why is None:
+            self.why = why
+        return True
+
+    @staticmethod
+    def _forms(w, cwd):
+        if not isinstance(w, str) or not w or "\n" in w or len(w) > 4096:
+            return ()
+        if w.startswith("file://"):
+            w = w[len("file://"):]
+        try:
+            return _path_forms(w, cwd)
+        except (TypeError, ValueError):
+            return ()
+
+    def hit(self, w, cwd):
+        for f in self._forms(w, cwd):
+            comps = f.rstrip("/").split("/")
+            for r, rc in zip(self.roots, self.rcomps):
+                if len(comps) >= len(rc) and all(_comp_match(c, n, True) for c, n in zip(comps, rc)):
+                    return self._note(f"{w!r} resolves to {f}, inside {r}")
+            for i, c in enumerate(comps):
+                if _comp_match(c, ".mcp.json", False):
+                    return self._note(f"{w!r} resolves to {f}, an MCP configuration file")
+                if i + 1 < len(comps) and _comp_match(c, ".claude", False) and \
+                        any(_comp_match(comps[i + 1], n, True) for n in _SETTINGS_NAMES):
+                    return self._note(f"{w!r} resolves to {f}, Claude Code settings")
+        if _GLOB.search(w) and _GLOB_STATE["budget"] <= 0:
+            return self._note(f"{w!r}: this command's globs read more directory entries than the guard checks, "
+                              "so this one could not be resolved")
+        return False
+
+    def ancestor(self, w, cwd, names=None):
+        """Is the target a directory that holds a protected path (removing or moving it takes that along)?
+        names: `find -name` patterns limiting what goes; the settings files count only when one matches them
+        (anything under a root does)."""
+        settings = not names or any(fnmatch.fnmatch(n, p.lower()) for p in names
+                                    for n in _SETTINGS_NAMES + (".mcp.json",))
+        for f in self._forms(w, cwd):
+            comps = f.rstrip("/").split("/")
+            for r, rc in zip(self.roots, self.rcomps):
+                if len(comps) < len(rc) and all(_comp_match(c, n, False) for c, n in zip(comps, rc)):
+                    return self._note(f"{w!r} resolves to {f or '/'}, which holds {r}")
+            if not settings:
+                continue
+            if _comp_match(comps[-1], ".claude", False):
+                return self._note(f"{w!r} resolves to {f}, a .claude directory (Claude Code settings)")
+            if _UNKNOWN not in f and not _GLOB.search(f):
+                try:
+                    if os.path.isdir(os.path.join(f, ".claude")) or os.path.isfile(os.path.join(f, ".mcp.json")):
+                        return self._note(f"{w!r} resolves to {f}, which holds Claude Code settings / .mcp.json")
+                except (OSError, ValueError):
+                    pass
+        return False
+
+    def cwd_hit(self, cwd):
+        """Does a program writing into the current directory land on a protected path?"""
+        return self.hit(cwd, cwd) or (_comp_match(os.path.basename(cwd), ".claude", False) and
+                                      self._note(f"the current directory {cwd} is a .claude directory"))
+
+    def code(self, code, cwd):
+        low = code.lower()
+        frag = next((f for f in self.frags if f in low), None) or next((p for p in self.paths if p in code), None)
+        if frag and _code_has_write(code):
+            return self._note(f"interpreter code that writes and mentions {frag!r}, a fragment of a protected "
+                              "name: refused conservatively, since code can assemble a path the guard cannot "
+                              "resolve")
+        return False
+
+    def raw(self, cmd):
+        low = cmd.lower()
+        frag = next((f for f in self.frags if f in low), None) or next((p for p in self.paths if p in cmd), None)
+        return bool(frag) and self._note(f"a command the guard cannot parse that mentions {frag!r}")
+
+
+PROTECTED_DENIED = ("That command writes to a path the beacon supervisor protects ({why}). The guard resolves "
+                    "`cd`, globs, `~`/`$HOME`, `..` and symlinks. Change the ledger only through the beacon tools; "
+                    "Claude Code settings and the MCP configuration are off-limits during a beacon run. Reading "
+                    "them with the Read tool is allowed.")
+
+
+def protected_write(tool, tool_input, roots, cwd=None):
+    """Bash or another MCP server's tool writing to a protected path: the denial reason, or None."""
+    pol = _ProtectedPolicy(roots)
+    if tool == "Bash":
+        hit = _bash_writes(str((tool_input or {}).get("command", "")), cwd, pol)
+    else:
+        hit = _mcp_writes(tool, tool_input or {}, cwd, pol)
+    return PROTECTED_DENIED.format(why=pol.why or "a .claude directory as a copy or move target") if hit else None
 
 
 def bash_writes_agent_definition(cmd, cwd=None, _depth=0):
     """Does the shell command (as far as it can be parsed) write into a `.claude/agents` directory?"""
+    return _bash_writes(cmd, cwd, _AGENTS, _depth)
+
+
+def _bash_writes(cmd, cwd, pol, _depth=0):
+    """Does the shell command (as far as it can be parsed) write to a target `pol` protects?"""
     if _depth > 4:
-        return bool(_CODE_AGENTS.search(cmd))
+        return pol.raw(cmd)
     cmd, docs = _split_heredocs(cmd)
     for line, body, unterminated in docs:
         # a body fed to a shell is a script, one fed to an interpreter is code; an unterminated one (no
         # delimiter line: bash reads to the end) is checked as a script too; any other body is data
-        if (unterminated or _HEREDOC_SHELL.search(line)) and bash_writes_agent_definition(body, cwd, _depth + 1):
+        if (unterminated or _HEREDOC_SHELL.search(line)) and _bash_writes(body, cwd, pol, _depth + 1):
             return True
-        if _HEREDOC_INTERP.search(line) and _code_writes(body, cwd):
+        if _HEREDOC_INTERP.search(line) and pol.code(body, cwd):
             return True
     try:
         toks = _tokens(cmd)
     except ValueError:                           # unbalanced quotes: no parse, so no precision either
-        return bool(_CODE_AGENTS.search(cmd))
+        return pol.raw(cmd)
     st = {"cwd": cwd or os.getcwd(), "env": {}}
     words, redirs, i = [], [], 0
     while i < len(toks):
@@ -714,13 +928,13 @@ def bash_writes_agent_definition(cmd, cwd=None, _depth=0):
                 i += 2 if nxt is not None else 1
                 continue
         if _is_punct(t):
-            if _simple_writes(words, redirs, st, _depth):
+            if _simple_writes(words, redirs, st, _depth, pol):
                 return True
             words, redirs = [], []
         else:
             words.append(t)
         i += 1
-    return _simple_writes(words, redirs, st, _depth)
+    return _simple_writes(words, redirs, st, _depth, pol)
 
 
 def _operands(args, arg_opts=()):
@@ -753,14 +967,15 @@ def _opt_values(args, short, long_=()):
     return out
 
 
-def _simple_writes(words, redirs, st, depth):
+def _simple_writes(words, redirs, st, depth, pol=None):
+    pol = pol or _AGENTS
     env, cwd = st["env"], st["cwd"]
 
     def expand(w):
         return _braces(_expand_vars(w, env))
 
     def agent(w, here=None):
-        return any(is_agent_definition(x, here or cwd) for x in expand(w))
+        return any(pol.hit(x, here or cwd) for x in expand(w))
 
     if any(agent(r) for r in redirs):
         return True
@@ -771,7 +986,7 @@ def _simple_writes(words, redirs, st, depth):
     if len(words) >= 3 and words[0] in ("for", "select") and words[2] == "in":
         # `for f in .claude/agents/*; do rm "$f"; done`: the loop variable stands for its agent-path value
         vals = [x for w in words[3:] for x in expand(w)]
-        env[words[1]] = next((v for v in vals if is_agent_definition(v, cwd)), vals[0] if vals else _UNKNOWN)
+        env[words[1]] = next((v for v in vals if pol.hit(v, cwd)), vals[0] if vals else _UNKNOWN)
         return False
     # prefixes that run the rest as a command
     while words:
@@ -812,18 +1027,21 @@ def _simple_writes(words, redirs, st, depth):
     if cmd in _SHELLS or cmd == "eval":
         code = " ".join(args) if cmd == "eval" else next(
             (args[k + 1] for k, a in enumerate(args[:-1]) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)), None)
-        return bool(code) and bash_writes_agent_definition(code, cwd, depth + 1)
+        return bool(code) and _bash_writes(code, cwd, pol, depth + 1)
     if _INTERP.match(cmd):
         code = _opt_values(args, ("-c", "-e", "-E", "-r"), ("--eval", "--command", "--print"))
         if cmd.startswith("perl") and any(re.match(r"^-[a-zA-Z]*i", a) for a in args) \
                 and any(agent(o) for o in ops):
             return True
-        return any(_code_writes(_expand_vars(c, env), cwd) for c in code)
-    if is_agent_definition(cwd) and _writes_into_cwd(cmd, args):
+        return any(pol.code(_expand_vars(c, env), cwd) for c in code)
+    if pol.cwd_hit(cwd) and _writes_into_cwd(cmd, args):
         return True                                          # its implicit targets land in the agents directory
     if cmd in _ALL_OPERANDS:
         if any(agent(o) for o in ops):
             return True
+        if (cmd in _DESTRUCTIVE or cmd in _RECURSIVE_ATTR and any(re.match(r"^-[a-zA-Z]*R", a) for a in args)) \
+                and any(pol.ancestor(x, cwd) for o in ops for x in expand(o)):
+            return True                                      # removing / moving a directory that holds one
         if cmd in ("mv", "gmv") and ops and _is_claude_dir(ops[-1], expand, cwd):
             return True                                      # a directory moved in as .claude brings agents/
         return False
@@ -836,6 +1054,9 @@ def _simple_writes(words, redirs, st, depth):
             return True
         recursive = cmd in ("rsync", "ditto", "scp") or any(
             a in ("--recursive", "--archive") or re.match(r"^-[a-zA-Z]*[rRa]", a) for a in args)
+        if any(a == "--delete" or a.startswith("--delete-") for a in args) and \
+                any(pol.ancestor(x, cwd) for d in dests for x in expand(d)):
+            return True                                      # rsync --delete onto a directory that holds one
         return recursive and any(_is_claude_dir(d, expand, cwd) for d in dests)
     if cmd == "dd":
         return any(a.startswith("of=") and agent(a[3:]) for a in args)
@@ -866,7 +1087,9 @@ def _simple_writes(words, redirs, st, depth):
                 break
             starts.append(a)
         starts = starts or ["."]
-        if "-delete" in args and any(agent(x) or _is_claude_dir(x, expand, cwd) for x in starts):
+        names = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-name", "-iname")]
+        if "-delete" in args and any(agent(x) or _is_claude_dir(x, expand, cwd) or
+                                     any(pol.ancestor(y, cwd, names) for y in expand(x)) for x in starts):
             return True
         for k, a in enumerate(args):
             if a in ("-fprint", "-fprintf", "-fls", "-fprint0") and k + 1 < len(args) and agent(args[k + 1]):
@@ -879,7 +1102,7 @@ def _simple_writes(words, redirs, st, depth):
                     seg.append(b)
                 for x in starts:                             # `{}`: any entry under the start path
                     sub = [b.replace("{}", x.rstrip("/") + "/*") for b in seg]
-                    if _simple_writes(sub, [], {"cwd": cwd, "env": dict(env)}, depth):
+                    if _simple_writes(sub, [], {"cwd": cwd, "env": dict(env)}, depth, pol):
                         return True
         return False
     return False
@@ -941,15 +1164,24 @@ def _strings(obj, key=None, depth=0):
 def mcp_writes_agent_definition(tool, tool_input, cwd=None):
     """Another MCP server's tool: a write operation (any tool not named like a read: read_*, get_*, list_*,
     search_*, ...) with a path value inside `.claude/agents`, or a command value that writes there."""
+    return _mcp_writes(tool, tool_input, cwd, _AGENTS)
+
+
+def _mcp_writes(tool, tool_input, cwd, pol):
     if _mcp_is_read(tool):
         return False
     for key, val in _strings(tool_input):
         if key in _MCP_COMMAND_KEYS or key in _MCP_CODE_KEYS:     # not a path: what does it write?
-            if bash_writes_agent_definition(val, cwd) or (key in _MCP_CODE_KEYS and _code_writes(val, cwd)):
+            if _bash_writes(val, cwd, pol) or (key in _MCP_CODE_KEYS and pol.code(val, cwd)):
                 return True
-        elif is_agent_definition(val, cwd):
+        elif (pol is _AGENTS or _MCP_PATH_KEY.search(key or "")) and pol.hit(val, cwd):
             return True
     return False
+
+
+# other MCP servers' path arguments (for beacon's protected paths: a content string like "beacon" is not a path)
+_MCP_PATH_KEY = re.compile(r"(?:^|_)(?:path|paths|file|files|filename|dir|directory|dest|destination|target|"
+                           r"source|src|dst|output|uri)$")
 
 
 SUBAGENT_DENIED = ("Only the main session talks to beacon: a subagent does not call the beacon tools. Return what "
@@ -965,6 +1197,7 @@ def guard(tool, tool_input, roots, cfg, agent_id=None, cwd=None):
     an --agent option carries agent_type only), so it is never affected.
     cwd: the session's working directory (the hook input's `cwd`), for relative paths; default this process's."""
     ti = tool_input or {}
+    _reset_glob_state()
     if agent_id and tool.startswith(OWN_TOOL_PREFIX):
         return SUBAGENT_DENIED
     if tool in WEB_TOOLS and cfg.get("no_web"):
@@ -997,6 +1230,9 @@ def guard(tool, tool_input, roots, cfg, agent_id=None, cwd=None):
         hit = next((n for n in needles if n and n in blob), None)
         if hit:
             return f"This tool call touches the beacon supervisor ({hit!r}). Use the beacon tools instead."
+        why = protected_write(tool, ti, roots, cwd)   # the spellings a substring misses: resolved targets
+        if why:
+            return why
     if tool == "Bash":
         cmd = str(ti.get("command", ""))
         if HUMAN_CLI.search(cmd):
@@ -1006,6 +1242,8 @@ def guard(tool, tool_input, roots, cfg, agent_id=None, cwd=None):
                     "for a subagent.")
         if bash_writes_agent_definition(cmd, cwd):
             return AGENTS_DENIED
+        # the literal spellings (reads included, as before), then the resolved write targets (cd, globs, ~,
+        # .., symlinks) and interpreter code that writes and mentions a protected name
         needles = {"BEACON_RUN", "ledger.db", ".claude/settings", ".mcp.json", "beacon-setup.json"}
         for r in roots:
             needles |= _variants(r)
@@ -1013,7 +1251,14 @@ def guard(tool, tool_input, roots, cfg, agent_id=None, cwd=None):
         if hit:
             return (f"This command touches the beacon supervisor ({hit!r}). Use the beacon tools "
                     "(ledger_view, attach_evidence, set_status, ...) instead.")
+        why = protected_write(tool, ti, roots, cwd)
+        if why:
+            return why
     return None
+
+
+GUARD_CRASHED = ("beacon's guard failed on this call (logged to the run's hook-errors.log), so it is refused: the "
+                 "guard fails closed. Try a simpler spelling of the command.")
 
 
 def pre_tool_use(run, inp):
@@ -1027,9 +1272,13 @@ def pre_tool_use(run, inp):
     except Exception:  # noqa: BLE001
         _log_error(run, "pre-tool-use (config unreadable; path rules still applied)")
     agent_id = inp.get("agent_id")
-    reason = guard(str(inp.get("tool_name", "")), inp.get("tool_input") or {}, protected_paths(run), cfg,
-                   agent_id=agent_id if isinstance(agent_id, str) and agent_id.strip() else None,
-                   cwd=inp.get("cwd") if isinstance(inp.get("cwd"), str) and inp.get("cwd") else None)
+    try:
+        reason = guard(str(inp.get("tool_name", "")), inp.get("tool_input") or {}, protected_paths(run), cfg,
+                       agent_id=agent_id if isinstance(agent_id, str) and agent_id.strip() else None,
+                       cwd=inp.get("cwd") if isinstance(inp.get("cwd"), str) and inp.get("cwd") else None)
+    except Exception:  # noqa: BLE001  -- the guard fails closed: a crash refuses the call, never allows it
+        _log_error(run, "pre-tool-use (guard crashed; call refused)")
+        reason = GUARD_CRASHED
     if not reason:
         return None
     _append_jsonl(run, "denials.jsonl", {"ts": time.time(), "tool": inp.get("tool_name"), "reason": reason,
