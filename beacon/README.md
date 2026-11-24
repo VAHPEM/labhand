@@ -422,7 +422,9 @@ python3 -m beacon watch --run ~/beacon-runs/fo13 --cwd ~/ctf/fo13          # run
      `context_rotate` instead of blocking. Only under the watchdog: an interactive session is never rotated.
      The terminal decisions (no open problems, waiting on you, the budgets) come first.
   3. If no Stop comes before 1.5x the threshold (`CONTEXT_CEILING_FACTOR`, e.g. a long tool loop), the runner
-     ends the session the way it stops one today: SIGINT first, then SIGTERM, then SIGKILL of its process group.
+     ends the session the way it stops one today: SIGINT first, then SIGTERM, then SIGKILL of its process group. The session starts with SIGINT and
+     SIGTERM at their defaults (POSIX `preexec_fn`), so a beacon run as a background job (SIGINT ignored,
+     inherited across exec) still ends it at the graceful step, not 30 s later.
   4. Either way the watch starts the next session FRESH (no `--resume`) with a prompt that says so, and the
      SessionStart hook adds, once, that it continues from the ledger (open problems, evidence, notes) after a
      rotation. Each rotation (this one and `rotate_every`'s) is a `watch.jsonl` line `{"event": "rotate",

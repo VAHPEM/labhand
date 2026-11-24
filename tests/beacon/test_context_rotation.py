@@ -237,3 +237,50 @@ def test_context_rotation_runner_below_ceiling_or_disabled(make_run, fake_cli, t
         r.context_limit = limit
         res = r.run(FRESH_PROMPT)
         assert not res.context_ceiling and res.error_kind == "" and res.context_tokens == n
+
+
+INHERITED_SIGINT_SCRIPT = textwrap.dedent('''
+    import json, signal, sys, threading, time
+    from beacon.watchdog import FRESH_PROMPT, CliRunner
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN      # inherited, as under `nohup ... &`
+    run_dir, cwd, claude = sys.argv[1:4]
+    out = {}
+
+    def one(key):
+        r = CliRunner(cwd=cwd, run=run_dir, claude=claude)
+        r.context_limit = 100_000
+        t0 = time.time()
+        try:
+            res = r.run(FRESH_PROMPT)
+            out[key] = {"s": time.time() - t0, "ceiling": res.context_ceiling, "tokens": res.context_tokens}
+        except Exception as e:                                       # preexec_fn failing in a thread, say
+            out[key] = {"error": repr(e)}
+
+    one("main")
+    t = threading.Thread(target=one, args=("thread",))               # the runner started off the main thread
+    t.start()
+    t.join()
+    print(json.dumps(out))
+''')
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal dispositions")
+def test_context_rotation_inherited_sigint_ignored_child_still_ends_promptly(make_run, fake_cli, tmp_path):
+    """A beacon started with SIGINT ignored (a background job of a non-interactive shell: P15's suite run)
+    must not hand that ignore to the session it later ends with SIGINT; otherwise the graceful step is lost
+    and the session ends 30 s late, at SIGTERM. Run the hard-ceiling path in a Python whose SIGINT is SIG_IGN
+    from the start, from the main thread and from a worker thread (preexec_fn runs in either)."""
+    import signal
+    import subprocess
+    L = make_run()
+    env = dict(os.environ, FAKE_CONTEXT="150000", FAKE_MODE="hang",
+               PYTHONPATH=os.pathsep.join(filter(None, [os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), os.environ.get("PYTHONPATH", "")])))
+    r = subprocess.run([sys.executable, "-c", INHERITED_SIGINT_SCRIPT, L.dir, str(tmp_path), fake_cli],
+                       env=env, capture_output=True, text=True, timeout=200,
+                       preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    for key in ("main", "thread"):
+        assert "error" not in out[key], out
+        assert out[key]["ceiling"] and out[key]["tokens"] == 150_000, out
+        assert out[key]["s"] < 20, out                               # without the fix: ~32 s (SIGTERM step)

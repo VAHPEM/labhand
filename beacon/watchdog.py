@@ -383,7 +383,7 @@ class CliRunner:
             self.proc = subprocess.Popen(self.command(prompt, resume), cwd=self.cwd, env=env,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
                                          text=True, encoding="utf-8", errors="replace",
-                                         start_new_session=True)
+                                         start_new_session=True, **_default_signals_kw())
             t = threading.Thread(target=reader, args=(self.proc.stdout, log), daemon=True)
             t.start()
             timed_out, gate_ended, ceiling = self._wait(found)
@@ -453,6 +453,22 @@ class CliRunner:
         except OSError:
             p.kill()
         p.wait()
+
+
+def _restore_default_signals():
+    """preexec_fn of a child that stop() ends with SIGINT, then SIGTERM: both at their default disposition.
+    A beacon started as a background job of a non-interactive shell (`nohup beacon ... &`) inherits SIGINT
+    ignored, and an ignored disposition survives fork and exec: the child (Python keeps an inherited ignore)
+    then ignores the graceful SIGINT and the session ends a full stop() step late (measured: 32 s for a 2 s
+    test). Runs in the forked child before exec: only async-signal-safe calls (signal() resets one slot)."""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
+
+
+def _default_signals_kw():
+    """Popen keyword arguments that start a child stop() signals with SIGINT / SIGTERM at their defaults
+    (POSIX only: Windows has no preexec_fn and no inherited SIG_IGN; stop() falls back to send_signal there)."""
+    return {"preexec_fn": _restore_default_signals} if os.name == "posix" else {}
 
 
 def _new_found():
