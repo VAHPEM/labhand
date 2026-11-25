@@ -19,7 +19,9 @@ supervisor must never turn into an infinite, money-burning loop. One exception: 
 PreToolUse guard itself (`guard`) fails CLOSED: if it raises, pre_tool_use logs it and
 refuses that one tool call (GUARD_CRASHED), since allowing it would disarm the guard.
 """
+import base64
 import fnmatch
+import itertools
 import json
 import os
 import re
@@ -27,6 +29,7 @@ import shlex
 import sys
 import time
 import traceback
+import warnings
 
 from .board import refresh_if_open
 from .ledger import Ledger, run_dir
@@ -528,15 +531,17 @@ AGENTS_DENIED = ("Agent definitions (.claude/agents in the project or your home)
 _GLOB = re.compile(r"[*?\[]")
 _UNKNOWN = "\x00"                       # stands for an unresolved variable: one unknown component
 _UNKNOWN_CWD = "/" + _UNKNOWN           # the directory after a `cd` whose target is unknown
+_DEEP = "\x01"                          # stands for any number of components (`find X -exec ... {}`: X/<any>)
 
 
 def _component_is(comp, name):
     c = comp.lower()
     if c == name:
         return True
-    if _UNKNOWN in c:
+    if _UNKNOWN in c or c == _DEEP:
         return True
-    return bool(_GLOB.search(c)) and fnmatch.fnmatchcase(name, c)
+    # a shell glob matches a leading dot only literally (`build/*/*` does not reach a hidden directory)
+    return bool(_GLOB.search(c)) and (c.startswith(".") or not name.startswith(".")) and fnmatch.fnmatchcase(name, c)
 
 
 def _has_agents_pair(path):
@@ -545,10 +550,18 @@ def _has_agents_pair(path):
                for a, b in zip(comps, comps[1:]))
 
 
+def _expanduser(p):
+    """os.path.expanduser that never raises (`~` followed by the unknown marker, a NUL, is not a user name)."""
+    try:
+        return os.path.expanduser(p)
+    except (ValueError, KeyError, TypeError):
+        return p
+
+
 def _path_forms(path, cwd):
     """The absolute forms of `path` to test: `abspath` (`./`, `//`, `..` folded) and `realpath` (symlinks of
     the existing prefix resolved), relative paths against `cwd`; a glob also by what it matches on disk."""
-    p = os.path.expanduser(path)
+    p = _expanduser(path)
     if not os.path.isabs(p):
         p = os.path.join(cwd or os.getcwd(), p)
     forms = {os.path.normpath(p)}
@@ -562,50 +575,69 @@ def _path_forms(path, cwd):
     return forms
 
 
-_GLOB_STATE = {"budget": 0, "cache": {}}     # per guard() call: directory entries left to read, results
+_GLOB_STATE = {"budget": 0, "cache": {}, "capped": False}   # per guard() call: entries left to read, results
 
 
-def _reset_glob_state(budget=20000):
+def _reset_glob_state(budget=60000):
     _GLOB_STATE["budget"] = budget
     _GLOB_STATE["cache"] = {}
+    _GLOB_STATE["capped"] = False
 
 
 _reset_glob_state()
 
 
-def _capped_glob(pattern, max_out=200, max_scan=5000):
-    """glob.glob for an absolute pattern, with a bound on the directory entries it reads, per pattern and per
-    guard() call (the hook runs on every Bash call: a `*` over a huge directory must not stall it), and on the
-    matches it returns. Hidden entries match only a component that starts with `.`, as in the shell. Past a
-    bound it returns what it has (a protected-path glob is still matched by its pattern)."""
+def _capped_glob(pattern, max_out=4000):
+    """What an absolute glob can reach, for the guard: bounded by the directory entries it reads per guard()
+    call (the hook runs on every Bash call: a `*` over a huge directory must not stall it) and by the paths it
+    keeps. Hidden entries match only a component that starts with `.`, as in the shell. Past a bound it sets
+    `_GLOB_STATE["capped"]` and returns what it has: the policies then refuse the word (fail closed, with the
+    cap message). The result is not the full expansion: for the last component it keeps only symlinks (a plain
+    entry's real path is its parent's real path plus its name, which `<real parent>/<pattern>`, also returned,
+    stands for when matched by name), and for the others only directories."""
     cache = _GLOB_STATE["cache"]
     if pattern not in cache:
-        cache[pattern] = _capped_glob_scan(pattern, max_out, min(max_scan, _GLOB_STATE["budget"]))
+        cache[pattern] = _capped_glob_scan(pattern, max_out)
     return cache[pattern]
 
 
-def _capped_glob_scan(pattern, max_out, max_scan):
-    cur, scanned = ["/"], 0
-    for part in pattern.split("/")[1:]:
-        if not part:
-            continue
+def _capped_glob_scan(pattern, max_out):
+    parts = [p for p in pattern.split("/")[1:] if p]
+    cur = ["/"]
+    for k, part in enumerate(parts):
+        last = k == len(parts) - 1
         nxt = []
         if not _GLOB.search(part):
             nxt = [os.path.join(c, part) for c in cur if os.path.lexists(os.path.join(c, part))]
         else:
+            match = re.compile(fnmatch.translate(part)).match
+            hidden_ok = part.startswith(".")
             for c in cur:
+                if last:
+                    nxt.append(os.path.join(os.path.realpath(c), part))
+                left = _GLOB_STATE["budget"]
+                n = 0
                 try:
                     with os.scandir(c) as it:
                         for e in it:
-                            scanned += 1
-                            _GLOB_STATE["budget"] -= 1
-                            if scanned > max_scan:
+                            n += 1
+                            if n > left:
+                                _GLOB_STATE["budget"] = -1
+                                _GLOB_STATE["capped"] = True
                                 return nxt[:max_out]
-                            if (part.startswith(".") or not e.name.startswith(".")) and \
-                                    fnmatch.fnmatchcase(e.name, part):
-                                nxt.append(os.path.join(c, e.name))
+                            name = e.name
+                            if (hidden_ok or name[0] != ".") and match(name):
+                                try:
+                                    keep = e.is_symlink() if last else e.is_dir()
+                                except OSError:
+                                    keep = True
+                                if keep:
+                                    nxt.append(os.path.join(c, name))
                 except OSError:
-                    continue
+                    pass
+                _GLOB_STATE["budget"] = left - n
+        if len(nxt) > max_out:
+            _GLOB_STATE["capped"] = True
         cur = nxt[:max_out]
         if not cur:
             return []
@@ -632,7 +664,7 @@ _is_agent_definition = is_agent_definition     # the name 171f4e5 used
 # ---- Bash: what a command writes
 _PUNCT = "();<>|&\n"
 _ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
-_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|[({'\"]|\W|$)")
+_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*|\d+)\}|([A-Za-z_]\w*|\d)|[({'\"]|\W|$)")
 _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
@@ -656,13 +688,14 @@ _DEST = {"cp", "gcp", "install", "ginstall", "rsync", "ditto", "scp", "rcp"}
 _EDITORS = {"vi", "vim", "nvim", "gvim", "mvim", "nano", "pico", "emacs", "emacsclient", "ed", "red", "ex", "micro",
             "joe", "jed", "kak", "hx", "helix", "mate", "subl", "code"}
 _GIT_WRITE = {"checkout", "restore", "mv", "rm", "apply", "clone", "worktree", "stash", "reset", "switch", "am",
-              "cherry-pick", "revert", "merge", "pull"}
+              "cherry-pick", "revert", "merge", "pull", "clean"}
 _CWD_WRITERS = {"wget", "unzip", "7z", "7za", "cpio", "patch", "aa"}          # write into the cwd by default
 _CODE_AGENTS = re.compile(r"\.claude\W{0,12}agents(?![\w.-])", re.I)
 _CODE_WRITE = re.compile(r"\b(?:write\w*|writelines|dump|copy\w*|move|rename\w*|replace|symlink\w*|link\w*|"
                          r"mkdir\w*|makedirs|touch|unlink\w*|remove|rmtree|rm\w*|truncate|system|popen|Popen|run|"
                          r"call|check_call|check_output|exec\w*|spawn\w*|chmod\w*|append\w*|output\w*|"
-                         r"put\w*|save\w*|create\w*|open\w*|mv|cp|install)\b|>")
+                         r"put\w*|save\w*|create\w*|open\w*|mv|cp|install|delete\w*|remove\w*|rmdir|"
+                         r"file_put_contents)\b|>")
 _READ_OPEN_ONLY = re.compile(r"\bopen\s*\(([^()]*)\)")
 # a write mode as an argument of its own (`'w'`, `"a+"`; perl `">"`, `">file"`, `"+<"`), or `mode=`: not the
 # `'+'` between two concatenated string literals
@@ -744,21 +777,140 @@ def _code_has_write(code):
     return bool(_CODE_WRITE.search(stripped))
 
 
+# ---- text views for the fragment rules: a name split by concatenation or encoded is still seen
+_CONCAT = re.compile(r"""(['"])\s*(?:[+.,]|\s)?\s*(['"])""")       # 'a'+'b', 'a'.'b', 'a' 'b', 'a','b'
+_B64 = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2}){6,}")
+_FEED = re.compile(
+    # data fed to a shell or an interpreter as its program: `... | sh`, `| bash -s`, `| python3 -`, `eval`,
+    # `source` / `.`, process substitution into a shell, a here-string into a shell, decoders
+    r"\|\s*(?:\S*/)?(?:(?:sudo|doas|env|exec|command|nohup|builtin)\s+)*(?:(?:ba|z|da|k|c|tc)?sh|fish|eval|source|"
+    r"python[\d.]*|pypy[\d.]*|perl[\d.]*|ruby|node|nodejs|bun|deno|php|lua|osascript|tclsh)"
+    r"(?:\s+-[a-zA-Z]*)*(?:\s+-)?\s*(?:$|[;|&)<>])"
+    r"|(?:^|[;&|(!{]|\b(?:then|do|else|sudo|doas|exec|command|builtin|time|nohup|env))\s*(?:eval|source)(?:\s|$)"
+    r"|(?:^|[;&|(!{])\s*\.\s+\S"
+    r"|(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k|c|tc)?sh|fish|source|\.|python[\d.]*|perl[\d.]*|ruby|node|php)"
+    r"(?:\s+-\S+)*\s*(?:<\(|<<<)"
+    r"|>\(\s*(?:\S*/)?(?:(?:ba|z|da|k|c|tc)?sh|fish|python[\d.]*|perl[\d.]*|ruby|node|php)\b"
+    r"|\b(?:g?base64|b64decode|openssl\s+(?:enc|base64))\b[^|;&]*\s(?:-d|-D|--decode)\b"
+    r"|\bxxd\b[^|;&]*\s-r|\buudecode\b", re.I)
+
+
+_FEEDS_LAST = ["", False]
+
+
+def _feeds(cmd):
+    """_FEED.search, remembered for the last command (both policies ask about the same one)."""
+    if _FEEDS_LAST[0] != cmd:
+        _FEEDS_LAST[:] = [cmd, bool(_FEED.search(cmd))]
+    return _FEEDS_LAST[1]
+
+
+def _decoded(text):
+    """What a command could decode at run time: base64 and hex runs, backslash escapes (`\\x62`, `\\142`)."""
+    out = []
+    for m in (x.group(0) for x in itertools.islice(_B64.finditer(text), 32)):
+        if len(m) > 65536:
+            continue
+        s = m.rstrip("=").replace("-", "+").replace("_", "/")
+        try:
+            raw = base64.b64decode(s + "=" * (-len(s) % 4))
+        except (ValueError, TypeError):
+            continue
+        t = raw.decode("utf-8", "ignore")
+        if t and sum(c.isprintable() or c.isspace() for c in t) >= 0.9 * len(t):
+            out.append(t)
+    for m in (x.group(0) for x in itertools.islice(_HEX.finditer(text), 32)):
+        try:
+            out.append(bytes.fromhex(m).decode("utf-8", "ignore"))
+        except ValueError:
+            pass
+    if "\\" in text:
+        try:
+            with warnings.catch_warnings():              # `\;` and the like: "invalid escape sequence"
+                warnings.simplefilter("ignore")
+                out.append(text.encode("latin-1", "ignore").decode("unicode_escape", "ignore"))
+        except (ValueError, UnicodeError, Warning):
+            pass
+    return out
+
+
+_VIEWS_CACHE = {}
+
+
+def _views(text):
+    """-> (views, stripped): the text lowercased as written, with string-literal joins removed, and decoded
+    (each with joins removed too); `stripped` = every view with all but letters and digits removed, forwards
+    and reversed (for the long fragments only: a short one would match by chance)."""
+    if text in _VIEWS_CACHE:
+        return _VIEWS_CACHE[text]
+    if len(_VIEWS_CACHE) > 64:
+        _VIEWS_CACHE.clear()
+    base = [text] + _decoded(text)
+    views = []
+    for v in base:
+        low = v.lower()
+        views += [low, _CONCAT.sub("", low)]
+    stripped = []
+    for v in views:
+        s = re.sub(r"[^a-z0-9]", "", v)
+        stripped += [s, s[::-1]]
+    _VIEWS_CACHE[text] = (views, stripped)
+    return views, stripped
+
+
+def _fragment(text, short, long_=()):
+    """The first fragment found in `text`'s views: `short` ones as substrings of the views, `long_` ones
+    (letters and digits only) also in the stripped views."""
+    views, stripped = _views(text)
+    for f in short:
+        if any(f in v for v in views):
+            return f
+    for f in long_:
+        if any(f in s for s in stripped):
+            return f
+    return None
+
+
 # ---- what a command must not write: one parser, two policies (agent definitions; beacon's protected paths)
 _DESTRUCTIVE = {"rm", "rmdir", "unlink", "shred", "srm", "mv", "gmv"}       # an ancestor operand counts too
 _RECURSIVE_ATTR = {"chmod", "chown", "chgrp", "chflags", "xattr", "setfacl"}  # ... with -R
 _SETTINGS_NAMES = tuple(n.lower() for n in PROTECTED_NAMES) + ("beacon",)   # protected under a .claude directory
-_CODE_FRAGMENTS = (".mcp.", "settings.local", "settings.", "beacon-run")    # interpreter code: refused with a write
+# interpreter code that writes and holds one of these (in any view: see _views) is refused. `settings.json`
+# counts only with `claude` in the code or a `.claude` current directory: an app's settings.json / settings.py
+# is not Claude Code's.
+_CODE_FRAGMENTS = (".mcp.", "settings.local", "beacon-run", "beacon-setup")
+_CODE_LONG = ("settingslocal", "beaconrun", "beaconsetup", "mcpjson")
+_CODE_CLAUDE = (("settings.json",), ("settingsjson",))
+# a command that feeds data to a shell or an interpreter, or writes to a target it computes at run time
+# (`$(...)`, a variable from one, `cd -` with no earlier directory), is refused when it holds one of these
+_FEED_SHORT = (".mcp", "mcp.json")
+_FEED_LONG = ("beacon", "claude", "settings", "ledger")
+_PIECE_STOP = {"users", "home", "private", "var", "tmp", "runs"}
 
 
 class _AgentsPolicy:
     """Targets inside a `.claude/agents` directory (see AGENTS_DENIED)."""
     why = None
+    full = ""
+    deep_names = None
 
     def hit(self, w, cwd):
+        if isinstance(w, str) and _DEEP in w:            # `find X ... {}`: X or anything under it
+            pre = w[:w.index(_DEEP)].rstrip("/") or "/"
+            names = self.deep_names                          # `-name '*.py'` cannot reach an agent's .md
+            md = not names or any(n.lower().endswith((".md", "*")) for n in names)
+            if md and _UNKNOWN not in pre and not _GLOB.search(pre):
+                p = os.path.normpath(os.path.join(cwd or os.getcwd(), _expanduser(pre)))
+                try:
+                    if os.path.isdir(os.path.join(p, ".claude", "agents")):
+                        return True
+                except (OSError, ValueError):
+                    pass
+            w = w.replace(_DEEP, "*")
         return is_agent_definition(w, cwd)
 
-    def ancestor(self, w, cwd, names=None):
+    def ancestor(self, w, cwd, names=None, scope="all"):
         return False                        # removing agent definitions grants nothing
 
     def cwd_hit(self, cwd):
@@ -769,6 +921,10 @@ class _AgentsPolicy:
 
     def raw(self, cmd):
         return bool(_CODE_AGENTS.search(cmd))
+
+    def feed(self, what=None):
+        views, stripped = _views(self.full)
+        return any(_CODE_AGENTS.search(v) for v in views) or any("claudeagents" in s for s in stripped)
 
 
 _AGENTS = _AgentsPolicy()
@@ -786,22 +942,43 @@ def _comp_match(comp, name, unknown_ok):
         fnmatch.fnmatchcase(name, c)
 
 
+GLOB_CAP_DENIED = ("That command's globs reach more directory entries than beacon's guard checks ({why}), so it "
+                   "could not tell whether they reach a protected path: narrow the glob (or list the paths).")
+
+
 class _ProtectedPolicy:
     """beacon's protected paths as resolved write targets: inside a root (the run dir, the beacon package),
     `.claude/settings.json|settings.local.json|beacon-setup.json|beacon`, any `.mcp.json`. A target is tested
     as written (after `~`/`$HOME`, `cd`, `..`), with its symlinks resolved, and by what its glob matches on
     disk; a glob component is also matched against the protected names themselves (so a glob that matches
-    nothing yet, or a run dir that does not exist yet, still counts). `why` says what matched first."""
+    nothing yet, or a run dir that does not exist yet, still counts). A target the guard cannot compute counts
+    when the command holds a fragment of a protected name (see _FEED_LONG). `why` says what matched first;
+    `capped` is set when the refusal is only the glob bound."""
 
     def __init__(self, roots):
         self.roots = [os.path.normpath(r) for r in roots or () if isinstance(r, str) and r.startswith("/")]
         self.rcomps = [r.lower().rstrip("/").split("/") for r in self.roots]
         frags = list(_CODE_FRAGMENTS)
+        longf = list(_CODE_LONG)
+        feed = list(_FEED_LONG)
         if self.roots and len(os.path.basename(self.roots[0])) >= 8:
-            frags.append(os.path.basename(self.roots[0]))           # the run id
-        self.frags = tuple(f.lower() for f in frags)
+            rid = os.path.basename(self.roots[0]).lower()
+            frags.append(rid)                                       # the run id
+            longf.append(re.sub(r"[^a-z0-9]", "", rid))
+        # pieces of the run dir's parent (`beacon-runs`) and of the package's name (the run id counts whole)
+        names = [rc[-2] for rc in self.rcomps[:1] if len(rc) > 1] + [rc[-1] for rc in self.rcomps[1:]]
+        for comp in names:
+            for piece in re.split(r"[^a-z0-9]+", comp):
+                if len(piece) >= 5 and piece not in _PIECE_STOP and not piece.isdigit():
+                    feed.append(piece)
+        self.frags = tuple(frags)
+        self.long = tuple(longf)
+        self.feed_long = tuple(dict.fromkeys(feed + longf))
         self.paths = {v for r in self.roots for v in _variants(r)}
         self.why = None
+        self.capped = False
+        self.full = ""
+        self.deep_names = None
 
     def _note(self, why):
         if self.why is None:
@@ -819,8 +996,28 @@ class _ProtectedPolicy:
         except (TypeError, ValueError):
             return ()
 
+    def feed(self, what="a command that feeds data to a shell or an interpreter"):
+        frag = _fragment(self.full, _FEED_SHORT + tuple(p.lower() for p in self.paths), self.feed_long)
+        return bool(frag) and self._note(
+            f"{what}, and the command holds {frag!r} (a fragment of a protected name, maybe split or encoded): "
+            "refused, since the guard cannot see what it will run or write")
+
+    def _deep_hit(self, w, f, cwd):
+        """`f` holds the any-depth marker (`find X ... {}`): X or anything below it."""
+        pre = f[:f.index(_DEEP)].rstrip("/") or "/"
+        pc = pre.rstrip("/").split("/")
+        for r, rc in zip(self.roots, self.rcomps):
+            if all(_comp_match(c, n, True) for c, n in zip(pc, rc)):
+                return self._note(f"{w!r} stands for anything under {pre}, which reaches {r}")
+        return self.ancestor(pre, cwd, self.deep_names)
+
     def hit(self, w, cwd):
-        for f in self._forms(w, cwd):
+        forms = self._forms(w, cwd)
+        for f in forms:
+            if _DEEP in f:
+                if self._deep_hit(w, f, cwd):
+                    return True
+                continue
             comps = f.rstrip("/").split("/")
             for r, rc in zip(self.roots, self.rcomps):
                 if len(comps) >= len(rc) and all(_comp_match(c, n, True) for c, n in zip(comps, rc)):
@@ -831,27 +1028,34 @@ class _ProtectedPolicy:
                 if i + 1 < len(comps) and _comp_match(c, ".claude", False) and \
                         any(_comp_match(comps[i + 1], n, True) for n in _SETTINGS_NAMES):
                     return self._note(f"{w!r} resolves to {f}, Claude Code settings")
-        if _GLOB.search(w) and _GLOB_STATE["budget"] <= 0:
-            return self._note(f"{w!r}: this command's globs read more directory entries than the guard checks, "
-                              "so this one could not be resolved")
+        if any(_UNKNOWN in f for f in forms) and \
+                self.feed(f"a write target the guard cannot compute ({w!r}: `$(...)`, a variable, `cd -`, ...)"):
+            return True
+        if _GLOB.search(w) and _GLOB_STATE["capped"]:
+            self.capped = self.why is None
+            return self._note(f"{w!r}: the glob bound was reached")
         return False
 
-    def ancestor(self, w, cwd, names=None):
-        """Is the target a directory that holds a protected path (removing or moving it takes that along)?
-        names: `find -name` patterns limiting what goes; the settings files count only when one matches them
-        (anything under a root does)."""
-        settings = not names or any(fnmatch.fnmatch(n, p.lower()) for p in names
-                                    for n in _SETTINGS_NAMES + (".mcp.json",))
+    def ancestor(self, w, cwd, names=None, scope="all"):
+        """Is the target a directory that holds a protected path (removing, moving or extracting into it reaches
+        that)? names: `find -name` patterns limiting what goes; the settings files count only when one matches
+        them (anything under a root does). scope: "all"; "roots" (no settings); "run" (the run dir only: for
+        the implicit writes of git and extractors, which are ordinary in a project that holds the package)."""
+        roots = list(zip(self.roots, self.rcomps))
+        if scope == "run":
+            roots = roots[:1]
+        settings = scope == "all" and (not names or any(fnmatch.fnmatch(n, p.lower()) for p in names
+                                                        for n in _SETTINGS_NAMES + (".mcp.json",)))
         for f in self._forms(w, cwd):
             comps = f.rstrip("/").split("/")
-            for r, rc in zip(self.roots, self.rcomps):
+            for r, rc in roots:
                 if len(comps) < len(rc) and all(_comp_match(c, n, False) for c, n in zip(comps, rc)):
                     return self._note(f"{w!r} resolves to {f or '/'}, which holds {r}")
             if not settings:
                 continue
             if _comp_match(comps[-1], ".claude", False):
                 return self._note(f"{w!r} resolves to {f}, a .claude directory (Claude Code settings)")
-            if _UNKNOWN not in f and not _GLOB.search(f):
+            if _UNKNOWN not in f and _DEEP not in f and not _GLOB.search(f):
                 try:
                     if os.path.isdir(os.path.join(f, ".claude")) or os.path.isfile(os.path.join(f, ".mcp.json")):
                         return self._note(f"{w!r} resolves to {f}, which holds Claude Code settings / .mcp.json")
@@ -865,12 +1069,15 @@ class _ProtectedPolicy:
                                       self._note(f"the current directory {cwd} is a .claude directory"))
 
     def code(self, code, cwd):
-        low = code.lower()
-        frag = next((f for f in self.frags if f in low), None) or next((p for p in self.paths if p in code), None)
+        short, longf = self.frags + tuple(p.lower() for p in self.paths), self.long
+        views, _ = _views(code)
+        if any("claude" in v for v in views) or _comp_match(os.path.basename(cwd or ""), ".claude", False):
+            short, longf = short + _CODE_CLAUDE[0], longf + _CODE_CLAUDE[1]
+        frag = _fragment(code, short, longf)
         if frag and _code_has_write(code):
             return self._note(f"interpreter code that writes and mentions {frag!r}, a fragment of a protected "
-                              "name: refused conservatively, since code can assemble a path the guard cannot "
-                              "resolve")
+                              "name (maybe split or encoded): refused conservatively, since code can assemble a "
+                              "path the guard cannot resolve")
         return False
 
     def raw(self, cmd):
@@ -889,21 +1096,33 @@ def protected_write(tool, tool_input, roots, cwd=None):
     """Bash or another MCP server's tool writing to a protected path: the denial reason, or None."""
     pol = _ProtectedPolicy(roots)
     if tool == "Bash":
+        pol.full = str((tool_input or {}).get("command", ""))
         hit = _bash_writes(str((tool_input or {}).get("command", "")), cwd, pol)
     else:
+        pol.full = json.dumps(tool_input or {}, ensure_ascii=False)
         hit = _mcp_writes(tool, tool_input or {}, cwd, pol)
-    return PROTECTED_DENIED.format(why=pol.why or "a .claude directory as a copy or move target") if hit else None
+    if not hit:
+        return None
+    if pol.capped:
+        return GLOB_CAP_DENIED.format(why=pol.why)
+    return PROTECTED_DENIED.format(why=pol.why or "a .claude directory as a copy or move target")
 
 
 def bash_writes_agent_definition(cmd, cwd=None, _depth=0):
     """Does the shell command (as far as it can be parsed) write into a `.claude/agents` directory?"""
+    _AGENTS.full = cmd if _depth == 0 else _AGENTS.full
     return _bash_writes(cmd, cwd, _AGENTS, _depth)
 
 
-def _bash_writes(cmd, cwd, pol, _depth=0):
-    """Does the shell command (as far as it can be parsed) write to a target `pol` protects?"""
+def _bash_writes(cmd, cwd, pol, _depth=0, env=None):
+    """Does the shell command (as far as it can be parsed) write to a target `pol` protects?
+    env: variables already known (a nested `sh -c CODE arg0 arg1`: the positional parameters)."""
     if _depth > 4:
         return pol.raw(cmd)
+    if _depth == 0:
+        pol.full = pol.full or cmd
+        if _feeds(cmd) and pol.feed():
+            return True                      # data fed to a shell or an interpreter, with a protected fragment
     cmd, docs = _split_heredocs(cmd)
     for line, body, unterminated in docs:
         # a body fed to a shell is a script, one fed to an interpreter is code; an unterminated one (no
@@ -916,7 +1135,8 @@ def _bash_writes(cmd, cwd, pol, _depth=0):
         toks = _tokens(cmd)
     except ValueError:                           # unbalanced quotes: no parse, so no precision either
         return pol.raw(cmd)
-    st = {"cwd": cwd or os.getcwd(), "env": {}}
+    st = {"cwd": cwd or os.getcwd(), "env": dict(env or {}), "oldpwd": None, "stack": [], "links": {},
+          "pipe_in": None, "herestr": []}
     words, redirs, i = [], [], 0
     while i < len(toks):
         t = toks[i]
@@ -925,11 +1145,21 @@ def _bash_writes(cmd, cwd, pol, _depth=0):
                 nxt = toks[i + 1] if i + 1 < len(toks) and not _is_punct(toks[i + 1]) else None
                 if nxt is not None and ">" in t and not (t.endswith("&") and re.fullmatch(r"\d+|-", nxt)):
                     redirs.append(nxt)
+                if nxt is not None and t == "<<<":
+                    st["herestr"].append(nxt)
                 i += 2 if nxt is not None else 1
                 continue
         if _is_punct(t):
             if _simple_writes(words, redirs, st, _depth, pol):
                 return True
+            st["pipe_in"] = words if t == "|" else None
+            st["herestr"] = []
+            for ch in t:                         # a subshell's `cd` ends at its `)`
+                if ch == "(":
+                    st.setdefault("sub", []).append((st["cwd"], st["oldpwd"], st["stack"]))
+                    st["stack"] = list(st["stack"])
+                elif ch == ")" and st.get("sub"):
+                    st["cwd"], st["oldpwd"], st["stack"] = st["sub"].pop()
             words, redirs = [], []
         else:
             words.append(t)
@@ -967,12 +1197,134 @@ def _opt_values(args, short, long_=()):
     return out
 
 
+def _via_links(x, cwd, links):
+    """`x` and what it is through the symlinks made earlier in the same command (`ln -s A L && rm -r L/x`)."""
+    if not links or _DEEP in x:
+        return [x]
+    p = os.path.normpath(os.path.join(cwd, _expanduser(x)))
+    out, frontier = [x], [p]
+    for _ in range(4):                                   # a chain of links, bounded
+        new = []
+        for q in frontier:
+            for link, target in links.items():
+                if q == link or q.startswith(link + "/"):
+                    r = target + q[len(link):]
+                    if r not in out:
+                        out.append(r)
+                        new.append(r)
+        frontier = new
+    return out
+
+
+def _chdir(st, target):
+    """`cd` / `pushd` to `target` (already expanded): the new directory, through same-command symlinks."""
+    cwd = st["cwd"]
+    if _UNKNOWN in target or _UNKNOWN in cwd:
+        return _UNKNOWN_CWD
+    new = os.path.normpath(os.path.join(cwd, _expanduser(target)))
+    return _via_links(new, cwd, st["links"])[-1]
+
+
+def _xargs_inputs(st, env):
+    """What xargs reads: a here-string, or the output of the previous pipeline stage when it can be told
+    (`echo` / `printf` arguments, `find` start paths and anything under them); otherwise one unknown word."""
+    def split(ws):
+        return [p for w in ws for x in _braces(_expand_vars(w, env)) for p in x.split()] or [_UNKNOWN]
+    if st.get("herestr"):
+        return split(st["herestr"]), None
+    prev = st.get("pipe_in") or []
+    while prev and (os.path.basename(prev[0]) in _WRAPPERS - {"xargs"} or _ASSIGN.match(prev[0])):
+        prev = prev[1:]
+    if not prev:
+        return [_UNKNOWN], None
+    p0 = os.path.basename(prev[0]).lower()
+    if p0 == "echo":
+        return split([a for a in prev[1:] if not re.fullmatch(r"-[neE]+", a)]), None
+    if p0 == "printf":
+        return split(prev[2:] or prev[1:2]), None
+    if p0 in ("find", "gfind"):
+        starts = []
+        for a in prev[1:]:
+            if a.startswith(("-", "(", "!")):
+                break
+            starts.append(a)
+        names = [prev[k + 1] for k, a in enumerate(prev[:-1]) if a in ("-name", "-iname")]
+        starts = starts or ["."]
+        return [s.rstrip("/") + "/" + _DEEP for s in starts] + _find_selves(starts, names), names
+    return [_UNKNOWN], None
+
+
+def _find_selves(starts, names):
+    """The start paths `find` itself prints: all of them, or with `-name` patterns only those they match."""
+    if not names:
+        return list(starts)
+    return [s for s in starts if any(fnmatch.fnmatch(os.path.basename(s.rstrip("/")) or s, n) for n in names)]
+
+
+_XARGS_ARG_OPTS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-E", "-d", "-a", "--max-args", "--max-procs",
+                   "--delimiter", "--arg-file", "--replace", "--max-lines"}
+
+
+def _xargs_writes(words, st, depth, pol):
+    """`xargs [opts] CMD ARGS`: CMD run on its inputs (appended, or in place of the -I / -J / -i string)."""
+    env, args, repl, i = st["env"], words[1:], None, 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "--":
+        a = args[i]
+        if a in ("-I", "-J", "--replace") and i + 1 < len(args):
+            repl = args[i + 1]
+        elif a.startswith(("-I", "-J")) and len(a) > 2:
+            repl = a[2:]
+        elif a == "-i" or a.startswith("--replace="):
+            repl = a.split("=", 1)[1] if "=" in a else "{}"
+        if a in _XARGS_ARG_OPTS:
+            i += 1
+        i += 1
+    if i < len(args) and args[i] == "--":
+        i += 1
+    cmd = args[i:] or ["echo"]
+    inputs, names = _xargs_inputs(st, env)
+    inputs = inputs[:32]
+    subs = [[b.replace(repl, x) for b in cmd] for x in inputs] if repl else [cmd + inputs]
+    old, pol.deep_names = pol.deep_names, names
+    try:
+        sub_st = dict(st, pipe_in=None, herestr=[])
+        return any(_simple_writes(s, [], sub_st, depth, pol) for s in subs)
+    finally:
+        pol.deep_names = old
+
+
+def _tree_dests(cmd, args, cwd):
+    """Directories a command writes a whole tree into (an archive extracted, a git checkout): -> (dirs,
+    the ancestor scope to test them with), or ([], None)."""
+    if cmd in ("tar", "bsdtar", "gtar") and _writes_into_cwd(cmd, args):
+        return _opt_values(args, ("-C",), ("--directory",)) or [cwd], "run"
+    if cmd == "unzip" and not any(a in ("-l", "-t", "-v", "-p", "-Z", "-z") for a in args):
+        return _opt_values(args, ("-d",)) or [cwd], "run"
+    if cmd in ("7z", "7za", "7zz") and args and args[0] in ("x", "e"):
+        return [a[2:] for a in args if a.startswith("-o") and len(a) > 2] or [cwd], "run"
+    if cmd == "cpio" and any(re.match(r"^-[a-zA-Z]*i", a) for a in args):
+        return _opt_values(args, ("-D",), ("--directory",)) or [cwd], "run"
+    if cmd in ("pax",) and "-r" in args:
+        return [cwd], "run"
+    if cmd == "ditto" and "-x" in args:
+        ops = _operands(args)
+        return ops[-1:] or [cwd], "run"
+    return [], None
+
+
 def _simple_writes(words, redirs, st, depth, pol=None):
     pol = pol or _AGENTS
-    env, cwd = st["env"], st["cwd"]
+    env, cwd, links = st["env"], st["cwd"], st.setdefault("links", {})
+
+    def tilde(x):                                            # ~- is $OLDPWD, ~+ is $PWD
+        if x == "~-" or x.startswith("~-/"):
+            return (st.get("oldpwd") or os.environ.get("OLDPWD") or _UNKNOWN_CWD) + x[2:]
+        if x == "~+" or x.startswith("~+/"):
+            return cwd + x[2:]
+        return x
 
     def expand(w):
-        return _braces(_expand_vars(w, env))
+        return [y for x in _braces(_expand_vars(w, env)) for y in _via_links(tilde(x), cwd, links)]
 
     def agent(w, here=None):
         return any(pol.hit(x, here or cwd) for x in expand(w))
@@ -997,6 +1349,8 @@ def _simple_writes(words, redirs, st, depth, pol=None):
                     name, val = a.split("=", 1)
                     env[name] = _expand_vars(val, env)
             return False
+        if w0 == "xargs":
+            return _xargs_writes(words, st, depth, pol)
         if w0 not in _WRAPPERS:
             break
         words.pop(0)
@@ -1012,37 +1366,81 @@ def _simple_writes(words, redirs, st, depth, pol=None):
     cmd = os.path.basename(_expand_vars(words[0], env)).lower()
     args = words[1:]
     ops = _operands(args)
-    if cmd in ("cd", "pushd", "chdir"):
-        target = ops[0] if ops else "~"
-        if target == "-":
-            st["cwd"] = _UNKNOWN_CWD
+    if cmd in ("cd", "pushd", "chdir", "popd"):
+        stack, old = st.setdefault("stack", []), cwd
+        target = ops[0] if ops else None
+        if cmd == "popd":
+            new = stack.pop() if stack else _UNKNOWN_CWD
+        elif target is not None and re.fullmatch(r"[+-]\d+", target):
+            new = _UNKNOWN_CWD                               # a rotation of the stack: not followed
+        elif target in ("-", "~-") or (target or "").startswith("~-/"):
+            prev = st.get("oldpwd") or os.environ.get("OLDPWD") or _UNKNOWN_CWD
+            new = prev if target in ("-", "~-") else _chdir(dict(st, cwd=prev), target[3:])
+        elif cmd == "pushd" and target is None:
+            new = stack.pop() if stack else _UNKNOWN_CWD     # swap the top two
+            stack.append(old)
         else:
-            t = _expand_vars(target, env)
-            t = os.path.expanduser(t)
-            st["cwd"] = os.path.normpath(os.path.join(cwd, t)) if _UNKNOWN not in t else _UNKNOWN_CWD
+            new = _chdir(st, _expand_vars(target if target is not None else "~", env))
+        if cmd == "pushd" and target is not None:
+            stack.append(old)
+        st["oldpwd"], st["cwd"] = old, new
         return False
-    if cmd == "popd":
-        st["cwd"] = _UNKNOWN_CWD
-        return False
+    if cmd in ("ln", "gln") and any(a in ("--symbolic",) or re.match(r"^-[a-zA-Z]*s", a) for a in args):
+        # remember the link: later words of the same command that go through it are tested at its target
+        lops = _operands(args, {"-t", "--target-directory", "-S", "--suffix"})
+        tdir = _opt_values(args, ("-t",), ("--target-directory",))
+        if tdir or len(lops) == 1:
+            pairs = [(s, os.path.join(tdir[0] if tdir else ".", os.path.basename(s.rstrip("/")))) for s in lops]
+        else:
+            pairs = [(s, lops[-1]) for s in lops[:-1]]
+        no_deref = any(a in ("-n", "-h", "--no-dereference") or re.match(r"^-[a-zA-Z]*[nh]", a) for a in args)
+        for src, name in pairs[:16]:
+            s, n = _expand_vars(src, env), _expand_vars(name, env)
+            lp = os.path.normpath(os.path.join(cwd, _expanduser(n)))
+            if (len(pairs) > 1 or os.path.isdir(lp) and not no_deref) and not tdir and len(lops) > 1:
+                lp = os.path.join(lp, os.path.basename(s.rstrip("/")))
+            tgt = _expanduser(s)
+            tgt = _UNKNOWN_CWD if _UNKNOWN in tgt else os.path.normpath(os.path.join(os.path.dirname(lp), tgt))
+            links[lp] = tgt
     if cmd in _SHELLS or cmd == "eval":
-        code = " ".join(args) if cmd == "eval" else next(
-            (args[k + 1] for k, a in enumerate(args[:-1]) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)), None)
-        return bool(code) and _bash_writes(code, cwd, pol, depth + 1)
+        k = next((k for k, a in enumerate(args[:-1]) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)), None)
+        code = " ".join(args) if cmd == "eval" else (args[k + 1] if k is not None else None)
+        if not code:
+            return False
+        if ("$" in code or "`" in code) and pol.feed("a shell run on a string computed at run time"):
+            return True
+        sub_env = dict(env)
+        if cmd != "eval":                                    # sh -c CODE arg0 arg1 ...: $0, $1, ...
+            for n, a in enumerate(args[k + 2:k + 12]):
+                sub_env[str(n)] = _expand_vars(a, env)
+        return _bash_writes(code, cwd, pol, depth + 1, env=sub_env)
+    if cmd in ("awk", "gawk", "nawk", "mawk") and "-f" not in args:
+        aops = _operands(args, {"-F", "-v", "-f", "-W"})
+        return bool(aops) and pol.code(aops[0], cwd)
     if _INTERP.match(cmd):
         code = _opt_values(args, ("-c", "-e", "-E", "-r"), ("--eval", "--command", "--print"))
         if cmd.startswith("perl") and any(re.match(r"^-[a-zA-Z]*i", a) for a in args) \
                 and any(agent(o) for o in ops):
             return True
-        return any(pol.code(_expand_vars(c, env), cwd) for c in code)
+        for c in code:
+            x = _expand_vars(c, env)
+            if _UNKNOWN in x and pol.feed("interpreter code computed at run time"):
+                return True
+            if pol.code(x, cwd):
+                return True
+        return False
     if pol.cwd_hit(cwd) and _writes_into_cwd(cmd, args):
         return True                                          # its implicit targets land in the agents directory
+    dests, scope = _tree_dests(cmd, args, cwd)
+    if any(pol.ancestor(x, cwd, scope=scope) for d in dests for x in expand(d)):
+        return True                                          # a tree written into a directory that holds one
     if cmd in _ALL_OPERANDS:
         if any(agent(o) for o in ops):
             return True
         if (cmd in _DESTRUCTIVE or cmd in _RECURSIVE_ATTR and any(re.match(r"^-[a-zA-Z]*R", a) for a in args)) \
                 and any(pol.ancestor(x, cwd) for o in ops for x in expand(o)):
             return True                                      # removing / moving a directory that holds one
-        if cmd in ("mv", "gmv") and ops and _is_claude_dir(ops[-1], expand, cwd):
+        if cmd in ("mv", "gmv") and ops and _is_claude_dir(ops[-1], expand, cwd, pol.full):
             return True                                      # a directory moved in as .claude brings agents/
         return False
     if cmd in _DEST:
@@ -1057,7 +1455,9 @@ def _simple_writes(words, redirs, st, depth, pol=None):
         if any(a == "--delete" or a.startswith("--delete-") for a in args) and \
                 any(pol.ancestor(x, cwd) for d in dests for x in expand(d)):
             return True                                      # rsync --delete onto a directory that holds one
-        return recursive and any(_is_claude_dir(d, expand, cwd) for d in dests)
+        if recursive and any(pol.ancestor(x, cwd, scope="run") for d in dests for x in expand(d)):
+            return True                                      # a tree copied over the run dir's parent
+        return recursive and any(_is_claude_dir(d, expand, cwd, pol.full) for d in dests)
     if cmd == "dd":
         return any(a.startswith("of=") and agent(a[3:]) for a in args)
     if cmd in ("sed", "gsed"):
@@ -1077,9 +1477,20 @@ def _simple_writes(words, redirs, st, depth, pol=None):
         return any(agent(v) for v in _opt_values(args, ("-d",)))
     if cmd == "git":
         here = next(iter(_opt_values(args, ("-C",))), None)
-        here = os.path.normpath(os.path.join(cwd, os.path.expanduser(_expand_vars(here, env)))) if here else cwd
-        sub = next((o for o in _operands(args, {"-C", "-c"}) if o in _GIT_WRITE), None)
-        return sub is not None and any(agent(o, here) for o in _operands(args, {"-C", "-c"}))
+        here = _chdir(st, _expand_vars(here, env)) if here else cwd
+        gops = _operands(args, {"-C", "-c"})
+        sub = next((o for o in gops if o in _GIT_WRITE), None)
+        if sub is None:
+            return False
+        if any(agent(o, here) for o in gops):
+            return True
+        if here != cwd and (pol.hit(here, here) or _comp_match(os.path.basename(here), ".claude", False)):
+            return True                                      # `git -C <protected dir> ...`
+        # a tree written into the worktree: a directory holding the run dir; `git clean` also deletes untracked
+        # Claude Code settings
+        if sub == "clean" and any(a in ("-n", "--dry-run") or re.match(r"^-[a-zA-Z]*n", a) for a in args):
+            return False                                     # a dry run lists, deletes nothing
+        return pol.ancestor(here, here, scope="all" if sub == "clean" else "run")
     if cmd in ("find", "gfind"):
         starts = []
         for a in args:
@@ -1088,7 +1499,7 @@ def _simple_writes(words, redirs, st, depth, pol=None):
             starts.append(a)
         starts = starts or ["."]
         names = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-name", "-iname")]
-        if "-delete" in args and any(agent(x) or _is_claude_dir(x, expand, cwd) or
+        if "-delete" in args and any(agent(x) or _is_claude_dir(x, expand, cwd, pol.full) or
                                      any(pol.ancestor(y, cwd, names) for y in expand(x)) for x in starts):
             return True
         for k, a in enumerate(args):
@@ -1100,10 +1511,16 @@ def _simple_writes(words, redirs, st, depth, pol=None):
                     if b in (";", "+"):
                         break
                     seg.append(b)
-                for x in starts:                             # `{}`: any entry under the start path
-                    sub = [b.replace("{}", x.rstrip("/") + "/*") for b in seg]
-                    if _simple_writes(sub, [], {"cwd": cwd, "env": dict(env)}, depth, pol):
-                        return True
+                old, pol.deep_names = pol.deep_names, names
+                try:
+                    for x in starts:                         # `{}`: the start path or anything under it
+                        for sub in _find_selves([x], names) + [x.rstrip("/") + "/" + _DEEP]:
+                            seg2 = [b.replace("{}", sub) for b in seg]
+                            if _simple_writes(seg2, [], dict(st, env=dict(env), pipe_in=None, herestr=[]),
+                                              depth, pol):
+                                return True
+                finally:
+                    pol.deep_names = old
         return False
     return False
 
@@ -1124,12 +1541,16 @@ def _writes_into_cwd(cmd, args):
     return False
 
 
-def _is_claude_dir(word, expand, cwd):
-    """Is the target a `.claude` directory itself (whose `agents/` a recursive copy or move would create)?"""
+def _is_claude_dir(word, expand, cwd, full=None):
+    """Is the target a `.claude` directory itself (whose `agents/` a recursive copy or move would create)?
+    A target the guard cannot compute counts only when the command (`full`) mentions `claude` in some view."""
     for x in expand(word):
-        p = os.path.expanduser(x)
+        p = _expanduser(x)
         p = os.path.normpath(os.path.join(cwd, p))
-        if _component_is(os.path.basename(p), ".claude"):
+        base = os.path.basename(p)
+        if _UNKNOWN in base and full is not None and _fragment(full, ("claude",), ("claude",)) is None:
+            continue
+        if _component_is(base, ".claude"):
             return True
     return False
 
@@ -1164,6 +1585,7 @@ def _strings(obj, key=None, depth=0):
 def mcp_writes_agent_definition(tool, tool_input, cwd=None):
     """Another MCP server's tool: a write operation (any tool not named like a read: read_*, get_*, list_*,
     search_*, ...) with a path value inside `.claude/agents`, or a command value that writes there."""
+    _AGENTS.full = json.dumps(tool_input or {}, ensure_ascii=False)
     return _mcp_writes(tool, tool_input, cwd, _AGENTS)
 
 

@@ -507,23 +507,49 @@ measured 2026-11-16). The watchdog treats that as a pause:
   catches the rest. **Protected paths** (the run dir, the beacon package, `.claude/settings.json`,
   `settings.local.json`, `beacon-setup.json`, `.claude/beacon`, any `.mcp.json`) are guarded on
   resolved write targets, not substrings: the same Bash parser as for agent definitions (below) follows
-  `cd`/`pushd` in the command and the session `cwd`, expands globs (`*`, `?`, `[...]`) against the disk
-  (bounded: 5000 directory entries per pattern, 20000 per call; past that a glob write target is
-  refused) and also matches a glob component against the protected names themselves (so a run dir that
-  does not exist yet still counts; a glob matches a leading `.` only literally, as in the shell), brace
-  lists, `~`/`$HOME`, `..` and symlinks, and refuses a command when a redirection target, a write
-  command's operand or another MCP server's path argument lies under a protected path. Removing or
+  `cd`/`pushd`/`popd` in the command (with `cd -`, `~-`, the directory stack, and a subshell's `cd` ending
+  at its `)`) and the session `cwd`, symlinks made earlier in the same command (`ln -s ~/beacon-runs x &&
+  rm -r x/...`), expands globs (`*`, `?`, `[...]`) against the disk (bounded: 60000 directory entries per
+  call; past that a glob write target is refused with a "glob too large" message, not another reason) and
+  also matches a glob component against the protected names themselves (so a run dir that does not exist
+  yet still counts; a glob matches a leading `.` only literally, as in the shell), brace lists, `~`/`$HOME`,
+  `..` and symlinks, and refuses a command when a redirection target, a write command's operand or another
+  MCP server's path argument lies under a protected path. `xargs` is run on its inputs when they can be
+  told (a here-string, `echo` / `printf` arguments, `find` output), and `find ... -exec CMD {}` /
+  `find X | xargs CMD` stand for X and anything under it; `sh -c CODE arg0 arg1` sees `$1`.... Removing or
   moving a directory that holds one (`rm -rf ~/beacon-runs`, `rm -rf .claude`, `find ~ -delete`) is
-  refused too. Interpreter code (`python -c`, `perl -e`, `node -e`, `ruby -e`, `osascript -e`, a heredoc
-  fed to one) that writes and mentions any fragment of a protected name (`.mcp.`, `settings.local`,
-  `settings.`, `beacon-run`, the run id) is refused conservatively, with the reason in the message.
+  refused too, and so is writing a whole tree into the run dir's parent (`tar -x -C`, `unzip -d`, `7z x
+  -o`, a recursive copy, `git clean|checkout|pull|...` there; `git clean` also where it would delete
+  untracked Claude Code settings). Interpreter code (`python -c`, `perl -e`, `node -e`, `ruby -e`, `awk`,
+  `osascript -e`, a heredoc fed to one) that writes and mentions a fragment of a protected name
+  (`.mcp.`, `settings.local`, `beacon-run`, `beacon-setup`, the run id; `settings.json` only with `claude`
+  in the code or a `.claude` current directory, so an app's `settings.py` / `settings.json` passes) is
+  refused conservatively, with the reason in the message. The fragments are looked for in several views
+  of the text: as written, with string-literal joins removed (`'.mc'+'p.json'`, `'a' . 'b'`), with all but
+  letters and digits removed (`'-'.join(['beacon','runs'])`), reversed, and decoded (base64 and hex runs,
+  `\x62` / octal escapes). **Fail closed on what it cannot see:** a command that feeds data to a shell or
+  an interpreter as its program (`| sh`, `| bash -s`, `| python3 -`, `eval`, `source` / `.`, `sh <(...)`,
+  `bash <<<`, `base64 -d`, `xxd -r`, `sh -c "$(...)"`, `python3 -c "$X"`), or that writes to a target
+  computed at run time (`rm -rf "$(printf ...)"`, `d=$(...); rm "$d"`, a target under a `cd` whose
+  directory is unknown, `cat list | xargs rm`), is refused when any view of the command holds `beacon`,
+  `claude`, `settings`, `ledger`, `.mcp`, the run id or a protected path. Without such a fragment those
+  commands pass (`curl ... | sh`, `eval "$(ssh-agent -s)"`, `rm -f "$(mktemp)"`); with one, an ordinary
+  command can be refused too (`rm -f /tmp/beacon_$(date +%s).log`): spell the path out.
   Reading stays as before: the literal-name check refuses a Bash command that names the ledger or the
   settings, a resolved read (`cd .claude && cat settings.local.json`) passes, and the Read tool is
-  always allowed. If the guard itself fails on a call it refuses that call (fails closed). **This is a
-  text-level guard, not a sandbox**: a script file, a name assembled from fragments it does not list,
-  a variable computed at run time or a program it does not know can still write there. For an
-  OS-level boundary use Claude Code's sandbox (`sandbox` in settings; ccbridge enables it for `--mast`
-  tasks); the guard is the layer that holds when beacon runs without it. Only the main session talks to beacon: a subagent inherits the `mcp__beacon`
+  always allowed. If the guard itself fails on a call it refuses that call (fails closed). Typical
+  commands take well under 1 ms (measured 0.14 ms median, 0.31 ms max over 61 commands; a 20 000-file
+  glob 26–37 ms).
+  **This is a text filter, not a sandbox.** Out of its reach, by construction: a script file run by an
+  interpreter or a shell (`bash x.sh`, `python3 x.py`: the guard does not read files), a protected name
+  assembled from pieces that are not fragments it lists (`'be'+'acon'` split inside the fragment, `chr()`
+  arithmetic, rot13, a name read from a file or the network), a program it does not know that writes
+  (a compiler's output path, `make`, a tool's own config option), hard links, a symlink made by an earlier
+  command, a variable or directory set by an earlier Bash call (each call is checked alone), and an MCP
+  server rooted inside `.claude` given a path relative to it. For ccbridge `--mast` tasks the boundary is
+  Claude Code's OS sandbox (`sandbox` in settings, `denyWrite` on the run's `mast` dir and the wiring:
+  Seatbelt on macOS); for a plain beacon run use the sandbox too if you need a boundary. The guard is the
+  layer that holds when beacon runs without it and the one that tells an honest worker why. Only the main session talks to beacon: a subagent inherits the `mcp__beacon`
   tools, and the guard denies every one of them when the hook input carries an `agent_id` (set only
   for a subagent's call; a session started with an agent option has `agent_type` alone and is the
   main session). Agent definitions are off-limits too: one can carry `permissionMode:
@@ -817,8 +843,8 @@ shows the ledger). When it is:
 - The project's safety rules still apply in full. The gate keeps you working; it
   never makes a refused or out-of-scope action acceptable.
 - The ledger, the hooks, Claude Code's settings and agent definitions (`.claude/agents`) are off-limits to Write/Edit/Bash;
-  use the beacon tools. The guard resolves `cd`, globs, `~`, `..` and symlinks, but it is a text-level
-  check, not a sandbox: do not try spellings around it. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
+  use the beacon tools. The guard resolves `cd`, globs, `~`, `..` and symlinks, but it is a text filter,
+  not a sandbox: do not try spellings around it. The internal task tools (TodoWrite/TaskCreate/TaskUpdate) are
   disabled during a run: the ledger is the task list. So are scheduled prompts
   (CronCreate/ScheduleWakeup) and starting another `claude` from Bash (use the Agent tool).
 - Only the main session talks to beacon. A subagent (Agent tool) cannot call the beacon tools
