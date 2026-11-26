@@ -674,8 +674,8 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
     if not os.environ.get("ANTHROPIC_API_KEY"):
         log("[beacon watch] note: no ANTHROPIC_API_KEY in the environment; the worker uses the Claude Code "
             "login, i.e. your subscription limits.")
-    prev_term = _term_as_interrupt()
     try:
+        shield.install()  # from here every SIGINT / SIGTERM goes to the shield; see _EndShield
         while True:
             ok, why = L.verify_integrity()
             if not ok:
@@ -792,11 +792,11 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
             resume = None
     except KeyboardInterrupt:
         # The end sequence starts here: the runner's stop (up to a minute: SIGINT, SIGTERM, then SIGKILL of
-        # the session tree) is part of it, so a second signal during it is deferred too.
+        # the session tree) is part of it. The shield's handler switched to deferring before it raised, so a
+        # second signal from here on (even in this line, before end() is entered) is deferred too.
         return end("interrupted", before=getattr(runner, "stop", None))
     finally:
-        if prev_term is not None:
-            signal.signal(signal.SIGTERM, prev_term)
+        shield.uninstall()
 
 
 def _stamp(epoch):
@@ -805,10 +805,6 @@ def _stamp(epoch):
         return datetime.datetime.fromtimestamp(epoch).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     except (OverflowError, ValueError, OSError):
         return f"epoch {epoch:.0f}"
-
-
-def _raise_interrupt(signum, frame):
-    raise KeyboardInterrupt
 
 
 def _kill_session(runner):
@@ -838,36 +834,69 @@ class _ForcedEnd(BaseException):
 
 
 class _EndShield:
-    """While the watch's end sequence runs, SIGINT and SIGTERM are deferred instead of raised (measured
-    2026-11-22: a Mac restart sent each waiting watch a second signal while end() checked the ledger's
-    integrity; the KeyboardInterrupt killed it with a traceback, the report and the watch_end were never
-    written, and ccbridge recorded "failed").
+    """SIGINT / SIGTERM handling of the watch: the first signal ends it, every later one is deferred until the
+    end sequence has finished (measured 2026-11-22: a Mac restart sent each waiting watch a second signal while
+    end() checked the ledger's integrity; measured 2026-11-26: a second signal arrived after the first had
+    raised but before end() had installed its handlers, in `getattr(runner, "stop", None)`; both times the
+    KeyboardInterrupt escaped, the runner's stop, the report and the watch_end were never written).
 
-    The first signal during the sequence is recorded (`deferred`) and ignored; the END_MAX_DEFERRED-th, or
-    any one arriving more than END_GRACE_S after the sequence began, raises _ForcedEnd once, so a stuck end
-    sequence can still be stopped. After that every signal is ignored until the shield is left, so the
-    caller can record the forced end; settle() does the same once the sequence has written its results.
-    A signal during __enter__ (before the handlers are all in place) is only recorded. Re-entrant (a depth count); the previous handlers are restored when
-    the outermost `with` exits, on every path. Outside the main thread signal handlers cannot be set: the
-    shield then does nothing."""
+    watch() calls install() first: from then on its one handler (_on_signal) receives both signals for the whole
+    run (SIGINT left ignored if it was, e.g. a background job). While the loop runs, a signal switches the shield
+    to the end sequence as the handler's first act and only then raises KeyboardInterrupt, so there is no moment
+    at which a later signal reaches a raising handler. end() enters the shield (`with`); a signal before it is
+    armed is only recorded (`deferred`). Once armed, the END_MAX_DEFERRED-th deferred signal, or any one arriving
+    more than END_GRACE_S after the sequence began, raises _ForcedEnd once, so a stuck end sequence can still be
+    stopped. After that, after settle() (the results are written) and after the shield is left, every signal is
+    only recorded, until uninstall() (watch()'s `finally`) puts the caller's handlers back.
+
+    Used without install() (a bare `with`), __enter__ installs the handlers and the outermost __exit__ restores
+    them. Re-entrant (a depth count). Outside the main thread signal handlers cannot be set: the shield then
+    does nothing."""
 
     SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
     def __init__(self, now=None):
         self._now = now or time.monotonic
         self.depth, self.prev, self.deferred, self.forced, self.started = 0, {}, [], False, None
-        self.armed = False
+        self.armed, self.mode, self.installed = False, "idle", {}  # mode: idle | loop | end | done
+
+    def install(self):
+        """watch()'s start: route SIGINT / SIGTERM to the shield until uninstall()."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        self.mode = "loop"
+        for sig in self.SIGNALS:
+            try:
+                if sig == signal.SIGINT and signal.getsignal(sig) == signal.SIG_IGN:
+                    continue  # started with SIGINT ignored (a background job): keep it so in the loop
+                self.installed[sig] = signal.signal(sig, self._on_signal)
+            except (ValueError, OSError):
+                pass
+
+    def uninstall(self):
+        """watch()'s `finally`: the caller's handlers back."""
+        self.mode = "idle"
+        installed, self.installed = self.installed, {}
+        _restore_handlers(installed)
+
+    def _begin(self):
+        """The end sequence begins: from the last statement on, a signal is deferred, not raised."""
+        self.started, self.deferred, self.forced, self.armed = self._now(), [], False, False
+        self.mode = "end"
 
     def __enter__(self):
+        if self.depth == 0 and self.mode != "end":
+            self._begin()  # first: a signal past this point is only recorded
         self.depth += 1
         if self.depth > 1:
             return self
-        self.started, self.deferred, self.forced, self.prev, self.armed = self._now(), [], False, {}, False
+        self.prev = {}
         if threading.current_thread() is not threading.main_thread():
             return self
         for sig in self.SIGNALS:
             try:
-                self.prev[sig] = signal.signal(sig, self._on_signal)
+                if signal.getsignal(sig) != self._on_signal:
+                    self.prev[sig] = signal.signal(sig, self._on_signal)
             except (ValueError, OSError):
                 pass
         self.armed = True  # only now may a signal raise: before this, __exit__ would not run on it
@@ -881,17 +910,15 @@ class _EndShield:
         self.depth -= 1
         if self.depth == 0:
             self.forced, self.armed = True, False  # nothing may raise while the handlers are put back
+            self.mode = "done" if self.installed else "idle"
             prev, self.prev = self.prev, {}
-            for sig, handler in prev.items():
-                if handler is None:  # set from C, cannot be re-installed from Python: the default instead
-                    handler = signal.SIG_DFL
-                try:
-                    signal.signal(sig, handler)
-                except (ValueError, OSError):
-                    pass
+            _restore_handlers(prev)
         return False
 
     def _on_signal(self, signum, frame):
+        if self.mode == "loop":
+            self._begin()
+            raise KeyboardInterrupt
         self.deferred.append(signum)
         if self.forced or not self.armed:
             return
@@ -900,12 +927,11 @@ class _EndShield:
             raise _ForcedEnd(signum)
 
 
-def _term_as_interrupt():
-    """A SIGTERM (a run stopped from outside, e.g. while it waits for a reset) ends the watch like Ctrl-C:
-    with a report saying "interrupted". -> the previous handler, None if not installed (not the main thread)."""
-    if threading.current_thread() is not threading.main_thread():
-        return None
-    try:
-        return signal.signal(signal.SIGTERM, _raise_interrupt)
-    except (ValueError, OSError):
-        return None
+def _restore_handlers(prev):
+    for sig, handler in prev.items():
+        if handler is None:  # set from C, cannot be re-installed from Python: the default instead
+            handler = signal.SIG_DFL
+        try:
+            signal.signal(sig, handler)
+        except (ValueError, OSError):
+            pass

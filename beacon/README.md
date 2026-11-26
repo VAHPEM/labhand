@@ -388,10 +388,13 @@ python3 -m beacon watch --run ~/beacon-runs/fo13 --cwd ~/ctf/fo13          # run
   you want one: `--max-hours`, `--max-cost-usd`, `--session-budget-usd`, `--session-timeout-min`,
   `--max-wait-hours`. Ctrl-C (or SIGTERM) stops the run cleanly (the session tree is killed, the report written).
   **A second signal does not abort that end sequence** (a Mac restart or logout sends one, measured
-  2026-11-22): once the watch has begun ending (the session's stop, the integrity check, `REPORT.md`, the
-  ledger's `watch_end`), SIGINT and SIGTERM are deferred and the run still ends as `interrupted`, its
-  `watch.jsonl` end line listing them in `deferred_signals`. The hard bound: a third signal (the second during
-  the end sequence), or any signal more than 60 s after it began, cuts it short: the session tree gets
+  2026-11-22 and 2026-11-26): one handler takes SIGINT and SIGTERM for the whole watch (SIGINT stays ignored
+  if it was; SIGHUP is not handled) and turns to deferring as its first act on the first signal, before it
+  raises; so every later signal, even one before the end sequence has begun, is deferred until it has finished
+  (the session's stop, `_kill_session` on a forced end, the integrity check, `REPORT.md`, the ledger's
+  `watch_end`), and the run still ends as `interrupted`, its `watch.jsonl` end line listing them in
+  `deferred_signals`. The hard bound: a signal while the end sequence runs that is the second deferred one
+  (the third overall), or any signal more than 60 s after it began, cuts it short: the session tree gets
   SIGKILL, `watch.jsonl` gets `{"event": "end", "why": "interrupted", "forced": true, ...}`, and the process
   exits with status 130 (a ledger write in progress is rolled back, never half-written). The previous signal
   handlers are restored on every path. macOS arm64 is the measured target.
