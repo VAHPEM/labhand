@@ -264,6 +264,23 @@ by the hooks after every stop, beacon tool call and chat command once it exists,
 reloads every 5 s while "live" is ticked (its state is kept in the URL). `--format mermaid`
 still prints a mermaid flowchart for a markdown file.
 
+**`<run>/graph.json`** is written next to `graph.html` every time `graph.html` is (the `graph`
+command and the hooks' rewrite), for readers that must not import beacon (ccbridge's run board).
+It is the dict graph.html embeds, built from the same snapshot, plus `"schema": "beacon.graph/1"`;
+the two differ only in evidence `content`, which graph.json carries and graph.html leaves out (the page
+never shows it). UTF-8, written atomically (a `mkstemp` temp file in the run directory, opened
+`O_EXCL`, + `os.replace`; graph.html too); a flock on `<run>/graph.lock` around each rewrite keeps
+concurrent writers from leaving the two files from different snapshots. A failure to write graph.json
+never breaks `graph.html` or the hooks. Readers ignore unknown keys and tolerate missing ones. Each
+evidence entry carries `kind`, `ts` (unix), `content` (the stored content, at most 4000 characters) and
+`truncated` (true when `content` is not the whole output: the ledger keeps only a head + tail excerpt
+of long output, or the 4000 cap applied); top-level `events` lists the ledger's decision events (status, propose_done, verify,
+reopen, answer, config, a human's add_node, ...), newest last, at most 500, each
+`{ts, actor, op, node, verdict, why}` with `op` the ledger event type and `actor` one of worker,
+orchestrator, human, beacon. In
+graph.html the embedded JSON has `<`, `>`, `&`, U+2028, U+2029 escaped as `\uXXXX`, and the page
+puts ledger text into the DOM only as text (`textContent`), since workers may have read hostile samples.
+
 `setup-project` also writes `.claude/beacon`, so shell mode works in the chat too:
 `! .claude/beacon log -n 5`, `! .claude/beacon transcript -n 40`, `! .claude/beacon status`
 (shell-mode output enters the conversation and Claude replies to it unless you set up the

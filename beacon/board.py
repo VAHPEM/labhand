@@ -8,13 +8,15 @@ No external resources (no CDN, no fonts): it opens offline and in sandboxed prev
 Once graph.html exists, the hooks rewrite it after every change they see (each stop, each
 beacon tool call, each chat command), and the page reloads itself every few seconds while
 "live" is ticked, so it follows the run. Everything the worker or the lighthouse wrote is
-embedded as JSON with `<` escaped and rendered with textContent only (never as HTML).
+embedded as JSON with `<`, `>`, `&`, U+2028, U+2029 escaped and rendered with textContent only (never as HTML).
 """
+import fcntl
 import json
 import os
+import tempfile
 import time
 
-from .ledger import CLOSED
+from .ledger import CLOSED, EXCERPT_HEAD, EXCERPT_TAIL
 
 BOARD = "graph.html"
 
@@ -28,10 +30,14 @@ def board_data(L):
     counts = {r[0]: (r[1], r[2]) for r in L.db.execute(
         "SELECT node_id, COUNT(*), SUM(duplicate_of IS NULL) FROM evidence GROUP BY node_id")}
     recent = {}
-    for r in L.db.execute("SELECT id, node_id, summary, ref, duplicate_of FROM evidence ORDER BY id DESC LIMIT 3000"):
+    for r in L.db.execute("SELECT e.id, e.node_id, e.summary, e.ref, e.duplicate_of, e.kind, ev.ts, e.excerpt"
+                          " FROM evidence e LEFT JOIN events ev ON ev.seq = e.seq ORDER BY e.id DESC LIMIT 3000"):
         lst = recent.setdefault(r[1], [])
         if len(lst) < 6:
-            lst.append({"id": r[0], "summary": r[2][:300], "ref": r[3][:200], "dup": r[4]})
+            content = r[7] or ""
+            lst.append({"id": r[0], "summary": r[2][:300], "ref": r[3][:200], "dup": r[4], "kind": r[5],
+                        "ts": float(r[6]) if r[6] is not None else None,
+                        "content": content[:EVIDENCE_CONTENT_MAX], "truncated": _content_cut(content)})
     nxt = L.next_node()
     out_nodes = []
     for n in nodes:
@@ -63,28 +69,195 @@ def board_data(L):
     ok, why = L.verify_integrity()
     g = L.gate_state()
     return {
-        "title": L.title(), "dir": L.dir, "generated": time.time(),
+        "schema": SCHEMA, "title": L.title(), "dir": L.dir, "generated": time.time(),
         "integrity": {"ok": ok, "why": why}, "paused": bool(L.human_flags().get("paused")),
         "next": nxt["id"] if nxt else None, "nodes": out_nodes,
         "questions": [{"id": q["id"], "kind": q["kind"], "node": q["node_id"], "question": q["question"][:800]}
                       for q in L.questions("open")],
         "gate": {k: g.get(k) for k in ("stops", "forced", "stall", "idle", "lighthouse_calls", "last_decision")},
         "hard": L.config().get("hard_forced"), "stops": stops, "decisions": decisions,
+        "events": decision_events(L),
     }
 
 
-def render_board(L):
-    data = json.dumps(board_data(L), ensure_ascii=False).replace("<", "\\u003c")
-    return PAGE.replace("/*DATA*/", data, 1)
+EVIDENCE_CONTENT_MAX = 4000
+EVENTS_MAX = 500
+WHY_MAX = 2000
+# The ledger event types that record a decision (who accepted, rejected, verified, reopened, answered, steered).
+# Bookkeeping types (evidence, start, ask, delivered, waiting, gate, near_done, vm_baseline, ...) stay out.
+DECISION_EVENTS = ("status", "propose_done", "verify", "verify_forced", "set_verify", "propose_problem",
+                   "accept_problem", "reject_problem", "followup_problem", "reopen", "answer", "approved", "pick",
+                   "decision", "flag", "config", "human_flag", "watch_end")
+_ACTOR = {"worker": "worker", "human": "human", "orchestrator": "orchestrator"}   # everything else: beacon
+
+
+def _verdict_why(etype, p):
+    """(node, verdict, why) of one decision event's payload; tolerant of payloads older code wrote."""
+    node = p.get("id") if isinstance(p.get("id"), str) else p.get("node")
+    verdict, why = "", ""
+    if etype in ("status", "reopen"):
+        verdict, why = p.get("to") or "", p.get("reason") or p.get("note") or ""
+        if p.get("assumption"):
+            why = (why + " | assumption: " + str(p["assumption"])).strip(" |")
+    elif etype in ("verify", "verify_forced", "accept_problem", "reject_problem"):
+        acc = p.get("accepted")
+        verdict = "accepted" if acc else ("rejected" if acc is not None else "")
+        why = p.get("note") or ""
+    elif etype == "propose_done":
+        verdict, why = "proposed", p.get("candidate") or ""
+    elif etype in ("propose_problem", "followup_problem"):
+        verdict, why = p.get("status") or "", p.get("title") or ""
+    elif etype == "answer":
+        verdict, why = "answered", p.get("answer") or ""
+    elif etype == "approved":
+        verdict, why = "approved", p.get("question") or ""
+    elif etype == "pick":
+        verdict = "picked"
+    elif etype == "decision":
+        order = p.get("order") or []
+        node = order[0] if order else None
+        verdict, why = "first of %d" % len(order) if order else "", p.get("why") or ""
+    elif etype == "set_verify":
+        verdict = "verify command set"
+    elif etype in ("config", "human_flag"):
+        key = p.get("key") or p.get("flag")
+        verdict = f"{key}={json.dumps(p.get('value'), ensure_ascii=False, default=str)}"
+    elif etype == "add_node":
+        verdict, why = "lead", p.get("title") or ""
+    else:   # flag, watch_end
+        verdict, why = p.get("kind") or "", p.get("why") or p.get("title") or ""
+    return node, str(verdict)[:200], str(why)[:WHY_MAX]
+
+
+def decision_events(L):
+    """The ledger's decision events, newest last, at most EVENTS_MAX: {ts, actor, op, node, verdict, why}.
+    op is the ledger's own event type; a node the human or orchestrator added (a lead) is op add_node."""
+    marks = ",".join("?" * len(DECISION_EVENTS))
+    rows = L.db.execute(
+        f"SELECT seq, ts, actor, type, payload FROM events WHERE type IN ({marks})"
+        " OR (type = 'add_node' AND actor IN ('human', 'orchestrator')) ORDER BY seq DESC LIMIT ?",
+        (*DECISION_EVENTS, EVENTS_MAX)).fetchall()
+    qnode = {r[0]: r[1] for r in L.db.execute("SELECT id, node_id FROM questions")}
+    out = []
+    for seq, ts, actor, etype, payload in reversed(rows):
+        try:
+            p = json.loads(payload)
+        except ValueError:
+            p = {}
+        if not isinstance(p, dict):
+            p = {}
+        node, verdict, why = _verdict_why(etype, p)
+        if node is None and p.get("qid") in qnode:
+            node = qnode[p["qid"]]
+        out.append({"ts": float(ts), "actor": _ACTOR.get(actor, "beacon"), "op": etype,
+                    "node": node if isinstance(node, str) else None, "verdict": verdict, "why": why})
+    return out
+
+
+SCHEMA = "beacon.graph/1"
+GRAPH_JSON = "graph.json"
+# Inside <script> the embedded JSON must not end the element (`</script`), open an HTML comment
+# (`<!--`) or carry a raw line/paragraph separator: JSON allows each of these as \uXXXX in a string.
+_SCRIPT_SAFE = {"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
+def graph_json_path(L):
+    return os.path.join(L.dir, GRAPH_JSON)
+
+
+def script_json(data):
+    """json.dumps for embedding in a <script> element: `<`, `>`, `&`, U+2028, U+2029 escaped."""
+    text = json.dumps(data, ensure_ascii=False)
+    for ch, esc in _SCRIPT_SAFE.items():
+        text = text.replace(ch, esc)
+    return text
+
+
+def _content_cut(content):
+    """True when the stored evidence text is not the whole output: the ledger snipped it to head + tail
+    (a stored excerpt longer than EXCERPT_HEAD + EXCERPT_TAIL exists only as a snip) or board's cap cut it."""
+    return len(content) > EVIDENCE_CONTENT_MAX or len(content) > EXCERPT_HEAD + EXCERPT_TAIL
+
+
+def html_data(data):
+    """The dict graph.html embeds: graph.json's dict without evidence `content` (the page never shows it)."""
+    nodes = [dict(n, evidence=[{k: v for k, v in e.items() if k != "content"} for e in n.get("evidence", [])])
+             for n in data.get("nodes", [])]
+    return dict(data, nodes=nodes)
+
+
+def render_board(L, data=None):
+    data = board_data(L) if data is None else data
+    return PAGE.replace("/*DATA*/", script_json(html_data(data)), 1)
+
+
+def _write_atomic(path, text):
+    """Temp file in the same directory + os.replace: a reader never sees half a file.
+    mkstemp: a random name opened O_CREAT|O_EXCL, so a planted file or symlink at the temp name is never
+    followed. The temp file is removed if the write fails (disk full, unwritable dir)."""
+    d, base = os.path.split(path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{base}.", suffix=".tmp", dir=d or ".")
+    try:
+        os.fchmod(fd, 0o644)                    # mkstemp makes 0600; keep the old mode for readers
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+LOCK = "graph.lock"
+LOCK_WAIT = 10.0
+
+
+def _lock(L):
+    """An exclusive flock on <run>/graph.lock, so two writers never interleave graph.html and graph.json.
+    Waits up to LOCK_WAIT seconds (a holder that dies releases it), then raises TimeoutError."""
+    fd = os.open(os.path.join(L.dir, LOCK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise TimeoutError(f"{LOCK} held for over {LOCK_WAIT:.0f}s")
+            time.sleep(0.02)
+        except BaseException:
+            os.close(fd)
+            raise
+
+
+def write_graph_json(L, data):
+    """<run>/graph.json: the dict graph.html embeds plus evidence `content` (with "schema"). Never raises;
+    None on failure."""
+    try:
+        path = graph_json_path(L)
+        _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
+        return path
+    except Exception:  # noqa: BLE001  -- graph.json must never break graph.html or the hooks
+        return None
 
 
 def write_board(L):
-    path = board_path(L)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(render_board(L))
-    os.replace(tmp, path)          # a reloading browser never sees half a page
-    return path
+    """Write <run>/graph.html and, from the same snapshot, <run>/graph.json (both atomically, under graph.lock)."""
+    fd = _lock(L)              # held across the snapshot and both writes: the two files always match
+    try:
+        data = board_data(L)
+        path = board_path(L)
+        _write_atomic(path, render_board(L, data))   # a reloading browser never sees half a page
+        write_graph_json(L, data)
+        return path
+    finally:
+        os.close(fd)           # closing the descriptor releases the flock
 
 
 def refresh_if_open(L):
