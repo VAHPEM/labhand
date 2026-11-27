@@ -31,7 +31,7 @@ HELP = """beacon — commands you can type in this chat
 Look (answered by beacon here; nothing is sent to Claude, no tokens):
   beacon: status              the whole tree with statuses, and the gate's counters
   beacon: show P1.A2          one node: why it exists, its result, evidence, children
-  beacon: graph               open the visual graph in your browser (it keeps itself up to date)
+  beacon: graph               write <run>/graph.json (read by the ccbridge run board; kept up to date)
   beacon: log [N]             the last N stops: what Claude said, what beacon replied (default 3)
   beacon: questions           questions waiting for you
   beacon: report              the report (near-done first, then what needs you)
@@ -110,7 +110,7 @@ def _show(L, nid):
     return "\n".join(lines)
 
 
-def view(L, words, opener=None):
+def view(L, words):
     """-> text for a view command, or None if `words` is not one."""
     cmd = words[0].lower() if words else "help"
     if cmd in ("help", "?", "commands"):
@@ -151,16 +151,11 @@ def view(L, words, opener=None):
         from .report import render_report
         return _clip(render_report(L))
     if cmd in ("graph", "board"):
+        # <run>/graph.json, read by the ccbridge run board; never opens a browser
         from .board import write_board
         path = write_board(L)
-        opened = False
-        if opener is not None and not (len(words) > 1 and words[1].lower() in ("nopen", "--no-open", "path")):
-            try:
-                opened = bool(opener("file://" + path))
-            except Exception:  # noqa: BLE001  -- no browser here (e.g. Claude Code over SSH): show the path
-                opened = False
-        return (f"Graph: file://{path}\n" + ("Opened in your browser. " if opened else "Open it in a browser. ")
-                + "It reloads itself every few seconds while the run goes on (untick \"live\" to stop that).")
+        return (f"Graph: {path}\nRead by the ccbridge run board; the hooks rewrite it after every change "
+                "while the run goes on.")
     return None
 
 
@@ -284,7 +279,7 @@ def dropped_note(L, qids):
             + ". If one still matters, reply `#N …` anyway: it goes to Claude as your instruction.")
 
 
-def handle(L, prompt, waiting_for_human=False, opener=None):
+def handle(L, prompt, waiting_for_human=False, opener=None):  # opener: ignored (old callers)
     """-> None (nothing for beacon) or a dict:
          {"block": True,  "show": text}            answered by beacon; the prompt stops here
          {"block": False, "show": text, "note": s}  recorded; the prompt goes on with `note` for Claude
@@ -298,7 +293,7 @@ def handle(L, prompt, waiting_for_human=False, opener=None):
         rest = prompt[m.end():].strip()
         words = rest.split()
         try:
-            text = view(L, words, opener=opener)
+            text = view(L, words)
             if text is not None:
                 return {"block": True, "show": text}
             done = act(L, words, rest)

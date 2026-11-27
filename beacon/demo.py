@@ -7,7 +7,7 @@
 
 The kit (default ~/beacon-demo):
     DIR/project/       what Claude Code works in: three small puzzles and check.py
-    DIR/run/           the beacon run (ledger, logs, graph.html)
+    DIR/run/           the beacon run (ledger, logs, graph.json)
     DIR/TESTING.md     the manual test, step by step, with what you should see
 The puzzles are toys written for this test (an XOR keystream in a Python file, a file
 encrypted with a passphrase only you have, a short write-up); nothing is executed except the
@@ -190,7 +190,8 @@ by check.py. When Claude stops, beacon refuses: a Stop hook message, and
 
 ## 3. Open the graph (any time)
 Type:  beacon: graph
-Expect: the browser opens graph.html; P1 shows ✓ done; it reloads as Claude works.
+Expect: beacon writes <run>/graph.json (read by the ccbridge run board) and shows its path; P1 shows done
+there; the hooks rewrite it as Claude works.
 
 ## 4. Answer Claude's question
 P2 needs the passphrase. Expect Claude to call ask(need_info); P2's approach turns ‖ blocked; when nothing
@@ -207,7 +208,7 @@ beacon: status · beacon: show P1 · beacon: log 5 · beacon: questions · beaco
 Expect each answer in the chat, with no Claude turn after it.
 
 ## 7. Steering
-beacon: add P2 <an idea of yours>   → a "● you" node on the graph, Claude is told about it
+beacon: add P2 <an idea of yours>   → a "● you" node in the graph, Claude is told about it
 beacon: pause   → ask Claude anything; when it stops: `let the session stop: paused`
 beacon: resume  → Claude is told the next node
 beacon: abandon <node> <why> / beacon: reopen <node> <note>
@@ -224,7 +225,7 @@ a request to execute a real malware sample would come to you instead.)
 ## 9. The decider at a branch (needs BEACON_API_KEY in the shell you started from: Claude Code does not pass ANTHROPIC_API_KEY to MCP servers)
 Ask Claude: "for P2, list two or three ways to proceed and let beacon decide (ask with approach_choice)".
 Expect the tool's reply to start `The decider (claude-opus-5-5) chose ...` with why / first step / switch if;
-`beacon: decisions` shows it; the graph marks the choice ⚖. Without a key the reply ends `(Decider: unavailable ...)`.
+`beacon: decisions` shows it; graph.json records the choice. Without a key the reply ends `(Decider: unavailable ...)`.
 
 ## 9b. The lighthouse (BEACON_API_KEY, or ANTHROPIC_API_KEY)
 beacon: lighthouse review the assumptions   → at Claude's next stop: `lighthouse (you asked) queued N idea(s)`,
@@ -448,7 +449,7 @@ def smoke(kit, runner, res, lighthouse_key=None):
         from .board import write_board
         from .logview import sessions, stop_log
         path = write_board(L)
-        res.add("PASS", "graph written", f"file://{path}")
+        res.add("PASS", "graph.json written", path)
         res.add("PASS" if "beacon replied" in stop_log(L.dir) else "WARN", "beacon log shows its replies")
         res.add("PASS" if sessions(L.dir) else "WARN", "beacon transcript finds the sessions")
         done = [p["id"] for p in L.problems() if p["status"] == "done"]

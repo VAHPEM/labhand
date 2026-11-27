@@ -1718,8 +1718,10 @@ def post_tool_use(run, inp):
     from .gate import activity_line
     tool = str(inp.get("tool_name", ""))
     if tool.startswith(OWN_TOOL_PREFIX):
-        # a beacon tool changed the ledger: keep the live graph current (only if it was opened once)
-        if os.path.exists(os.path.join(run_dir(run), "graph.html")):
+        # a beacon tool changed the ledger: keep graph.json current (only if the graph was opened once:
+        # graph.json exists, or an old graph.html from an older beacon, which is never touched)
+        d = run_dir(run)
+        if os.path.exists(os.path.join(d, "graph.json")) or os.path.exists(os.path.join(d, "graph.html")):
             L = Ledger.open(run)
             try:
                 refresh_if_open(L)
@@ -1733,12 +1735,6 @@ def post_tool_use(run, inp):
 
 
 # ---------------------------------------------------------------- UserPromptSubmit
-def _browser():
-    """`beacon: graph` opens the page in the browser of the machine the hooks run on."""
-    if os.environ.get("BEACON_NO_BROWSER"):
-        return None
-    import webbrowser
-    return webbrowser.open
 def _waiting_for_human(run, session):
     """True if this session's last stop was let through because Claude waits on the human."""
     try:
@@ -1768,7 +1764,7 @@ def user_prompt_submit(run, inp):
     try:
         if not L.verify_integrity()[0]:
             return None
-        r = handle(L, inp.get("prompt") or "", _waiting_for_human(run, inp.get("session_id")), opener=_browser())
+        r = handle(L, inp.get("prompt") or "", _waiting_for_human(run, inp.get("session_id")))
         if r and r.get("changed"):
             refresh_if_open(L)
     finally:

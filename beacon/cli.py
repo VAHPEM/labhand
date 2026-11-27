@@ -177,21 +177,20 @@ def cmd_report(args):
 
 def cmd_graph(args):
     L = _open(args)
-    if args.format == "board":
-        from .board import render_board, write_board
+    if args.format in ("json", "board"):   # "board": the old name of the default, kept for old callers
+        # <run>/graph.json (read by the ccbridge run board; the hooks keep it up to date). Never opens a
+        # browser: --no-open is accepted and ignored.
+        from .board import board_data, write_board
         if args.output:
             with open(args.output, "w", encoding="utf-8") as fh:
-                fh.write(render_board(L))
+                fh.write(json.dumps(board_data(L), ensure_ascii=False, indent=1))
             path = os.path.abspath(args.output)
         else:
-            path = write_board(L)      # <run>/graph.html: the hooks keep this one up to date
-        print(f"graph: file://{path}")
-        if not args.no_open:
-            import webbrowser
-            webbrowser.open("file://" + path)
+            path = write_board(L)
+        print(f"graph: {path}")
         return
-    from .report import render_html, render_mermaid
-    out = render_html(L) if args.format == "html" else render_mermaid(L)
+    from .report import render_mermaid
+    out = render_mermaid(L)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(out)
@@ -502,12 +501,12 @@ def build_parser():
     p.add_argument("--evidence", type=int, default=2)
     p.set_defaults(fn=cmd_status)
     with_run(sub.add_parser("report")).set_defaults(fn=cmd_report)
-    p = with_run(sub.add_parser("graph", help="the visual graph (<run>/graph.html, kept up to date) or mermaid"))
-    p.add_argument("--format", choices=("board", "mermaid", "html"), default="board",
-                   help="board: the interactive page (default); mermaid: text for a markdown file; "
-                        "html: mermaid rendered from a CDN")
-    p.add_argument("-o", "--output")
-    p.add_argument("--no-open", action="store_true", help="do not open the browser")
+    p = with_run(sub.add_parser("graph", help="write <run>/graph.json (read by the ccbridge run board, kept up to "
+                                              "date) and print its path, or print mermaid"))
+    p.add_argument("--format", choices=("json", "board", "mermaid"), default="json",
+                   help="json: <run>/graph.json (default; 'board' is an alias); mermaid: text for a markdown file")
+    p.add_argument("-o", "--output", help="write the graph to this file instead (json or mermaid)")
+    p.add_argument("--no-open", action="store_true", help="accepted for old callers; nothing is ever opened")
     p.set_defaults(fn=cmd_graph)
     with_run(sub.add_parser("check")).set_defaults(fn=cmd_check)
     p = sub.add_parser("demo", help="a practice run to test beacon end to end (manual steps or --auto)")

@@ -57,8 +57,8 @@ def test_tool_chat_gate_and_graph(make_run):
     assert out.startswith("proposed P2") and "beacon: accept P2" in out
     d = on_stop(L, {"session_id": "s", "last_assistant_message": "working on P1"})
     assert d.action == "block" and "waiting for the human to accept them: P2" in d.reason
-    html = board.render_board(L)
-    assert '"status": "proposed"' in html and "proposed by Claude" in html
+    d = board.board_data(L)
+    assert any(n["id"] == "P2" and n["status"] == "proposed" for n in d["nodes"])
     r = chat.handle(L, "beacon: reject P2")
     assert r["block"] and "usage" in r["show"]
     r = chat.handle(L, "beacon: accept P2")

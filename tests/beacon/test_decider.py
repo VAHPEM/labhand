@@ -178,8 +178,8 @@ def test_decisions_in_chat_and_graph(make_run):
     decider.decide(L, "P1", "emulate, hook or read statically?", ids, transport=reply(GOOD), key="k")
     out = chat.handle(L, "beacon: decisions")["show"]
     assert f"{ids[1]} > {ids[0]} > {ids[2]}" in out and "hooking it answers fastest" in out
-    html = board.render_board(L)
-    assert "decider's choice" in html and '"order": ["P1.A2"' in html.replace("\\u003c", "<")
+    d = json.dumps(board.board_data(L))
+    assert '"order": ["P1.A2"' in d
 
 
 def test_the_decider_knows_the_workers_machine(make_run):

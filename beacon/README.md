@@ -20,11 +20,11 @@ without a virtualenv. Only the worker-facing MCP server needs the `mcp` package.
 | `lighthouse.py` | Fresh-context reviewer via the Messages API (no tools, no transcript). Answers: which dead ends rest on a doubtful assumption, which approach classes are missing, which done claims are weak. Only proposes; vague or duplicate suggestions are dropped. |
 | `hooks.py` | Claude Code hook entry points: `stop`, `session-start`, `pre-tool-use` (guards the ledger, settings, internal task tools, the human's CLI commands, scheduled prompts, nested `claude`, beacon's own MCP tools in a subagent, optional no-web), `post-tool-use` (activity hash), `stop-failure` (log + notify), `user-prompt-submit` (chat commands). Each shows a one-line `beacon ▸ …` message in the chat. Fail-open, except the pre-tool-use guard: a crash there refuses the call. |
 | `chat.py` | `beacon: …` commands typed in the Claude Code chat (`beacon: help` lists them); `#N <text>` answers question N. |
-| `board.py` | The visual graph: `<run>/graph.html`, self-contained (no CDN), statuses as colours + symbols, details per node, what waits on you, recent stops; rewritten by the hooks after each change once opened, and reloads itself while "live" is ticked. |
+| `board.py` | The run as data: `<run>/graph.json` (schema `beacon.graph/1`), read by the ccbridge run board; rewritten by the hooks after each change once it exists (or an old graph.html from an older beacon does). No HTML page. |
 | `logview.py` | `beacon log` (each stop: what Claude Code said + the exact reply beacon sent) and `beacon transcript` (Claude Code's own session log, readable), both with `--follow`. |
 | `tools.py`, `mcp_server.py` | The worker's write path: `ledger_view`, `problem_note`, `add_node`, `start_node`, `attach_evidence`, `set_status`, `propose_done`, `claim_near_done`, `ask`, `mark_waiting`. |
 | `cli.py` | The human's side: `init`, `status`, `report`, `graph`, `check`, `answer`, `verify`, `reopen`, `config`, `hooks-config`, `lighthouse`, `log`, `transcript`, `claude`, `watch`, `doctor`. `answer`/`verify`/`reopen`/`config KEY=VAL`/`lighthouse` need a terminal (stdin a TTY). |
-| `report.py` | `REPORT.md` (near-done first, then what needs you) and a mermaid/HTML graph. |
+| `report.py` | `REPORT.md` (near-done first, then what needs you) and a mermaid graph. |
 | `decider.py` | At a branch (`ask(kind="approach_choice")`), a separate model (Opus 5.5) ranks the options from the problem's ledger, evidence, the human's answers, the worker's brief and the session's observations (tool calls + outputs; `decider_transcript=full` adds the worker's prose). Its ranking orders the nodes; its reasons go into the ledger. Falls back to the worker's order without a key / over budget / on refusal or timeout. |
 | `classify.py` | A question the worker left as prose at a stop is read by Opus (`classifier_model`) with the problem's ledger and the session's observations: a choice is made on the spot, a request to run something is approved by your standing rule, only information you alone have comes to you; when the worker looks stuck it adds a step-back note. No key / over budget = keyword heuristic. |
 | `project.py` | `beacon setup-project DIR`: merges the hooks, an allow rule for the beacon MCP tools, the MCP server entry and the worker rules into a project (backups as `*.beacon-bak`, removed again by teardown once the file is back to them or their content is committed in `HEAD`, the others kept and named; never installs the hooks twice across `settings.json` / `settings.local.json`); `beacon teardown-project DIR` removes exactly that again. |
@@ -235,7 +235,7 @@ Type to beacon in the same chat box (the UserPromptSubmit hook reads it before C
 | **Look** — answered by beacon alone: the prompt stops there, no model turn, no tokens | |
 | `beacon: status` | the whole tree with statuses, the gate's counters, PAUSED if paused |
 | `beacon: show P1.A2` | one node: why it exists, its result and assumption, evidence, children |
-| `beacon: graph` | writes `<run>/graph.html` and opens it in the browser (live from then on) |
+| `beacon: graph` | writes `<run>/graph.json` (read by the ccbridge run board; kept up to date from then on) and shows its path |
 | `beacon: log [N]` | the last N stops: what Claude said, what beacon replied |
 | `beacon: questions` / `beacon: report` / `beacon: help` | open questions / the report / the list |
 | `beacon: decisions` | the decider's latest branch decisions: order, why, first step, when to switch |
@@ -253,33 +253,29 @@ Type to beacon in the same chat box (the UserPromptSubmit hook reads it before C
 | `beacon: pause` | beacon lets every stop through and pushes nothing (not sent to Claude) |
 | `beacon: resume` | beacon pushes again; the note tells Claude the next node |
 
-**The visual graph** (`beacon: graph` in the chat, `python3 -m beacon graph --run RUN` in a
-terminal): one card per problem with a progress bar, the tree of hypotheses and approaches,
-each node's status as colour + symbol + word (○ todo · ◐ in progress · ◎ awaiting your
-verification · ✓ done · ✕ dead end · ‖ blocked · ↷ superseded · – abandoned), ✦ for the
-lighthouse's ideas, ● for yours, "▶ next" on the node the gate points Claude at. Click a node
-for its details; the side panel lists what waits on you and the recent stops (what Claude said,
-what beacon replied). Filter chips per status, "hide closed", a text filter. The file is rewritten
-by the hooks after every stop, beacon tool call and chat command once it exists, and the page
-reloads every 5 s while "live" is ticked (its state is kept in the URL). `--format mermaid`
-still prints a mermaid flowchart for a markdown file.
+**The graph** (`beacon: graph` in the chat, `python3 -m beacon graph --run RUN` in a terminal)
+writes **`<run>/graph.json`**, which is read by the ccbridge run board (served by ccbridge, e.g.
+http://127.0.0.1:8765/), and prints its path. beacon writes no HTML page and never opens a browser
+(`--no-open` is still accepted and does nothing; `--format board` is an alias of the default;
+`--format mermaid` still prints a mermaid flowchart for a markdown file; `-o FILE` writes the JSON
+or mermaid to FILE instead). Once graph.json exists, the hooks rewrite it after every stop, beacon
+tool call and chat command. A run whose directory holds only a `graph.html` made by an older beacon
+counts as opened too: it gets graph.json from then on, and the old graph.html is left untouched
+(never rewritten, never deleted).
 
-**`<run>/graph.json`** is written next to `graph.html` every time `graph.html` is (the `graph`
-command and the hooks' rewrite), for readers that must not import beacon (ccbridge's run board).
-It is the dict graph.html embeds, built from the same snapshot, plus `"schema": "beacon.graph/1"`;
-the two differ only in evidence `content`, which graph.json carries and graph.html leaves out (the page
-never shows it). UTF-8, written atomically (a `mkstemp` temp file in the run directory, opened
-`O_EXCL`, + `os.replace`; graph.html too); a flock on `<run>/graph.lock` around each rewrite keeps
-concurrent writers from leaving the two files from different snapshots. A failure to write graph.json
-never breaks `graph.html` or the hooks. Readers ignore unknown keys and tolerate missing ones. Each
+graph.json is the run as data, for readers that must not import beacon: `"schema": "beacon.graph/1"`,
+UTF-8, written atomically (a `mkstemp` temp file in the run directory, opened `O_EXCL`, +
+`os.replace`); a flock on `<run>/graph.lock` around each rewrite keeps concurrent writers from
+replacing a newer snapshot with an older one. A failure to write it never breaks the hooks. Readers
+ignore unknown keys and tolerate missing ones. Each node carries its status, source, evidence and
+the rest of what the ledger holds; each
 evidence entry carries `kind`, `ts` (unix), `content` (the stored content, at most 4000 characters) and
 `truncated` (true when `content` is not the whole output: the ledger keeps only a head + tail excerpt
 of long output, or the 4000 cap applied); top-level `events` lists the ledger's decision events (status, propose_done, verify,
 reopen, answer, config, a human's add_node, ...), newest last, at most 500, each
 `{ts, actor, op, node, verdict, why}` with `op` the ledger event type and `actor` one of worker,
-orchestrator, human, beacon. In
-graph.html the embedded JSON has `<`, `>`, `&`, U+2028, U+2029 escaped as `\uXXXX`, and the page
-puts ledger text into the DOM only as text (`textContent`), since workers may have read hostile samples.
+orchestrator, human, beacon. Strings are stored as they are: workers may have read hostile samples,
+so a reader that renders them must escape them (put them into a page as text only).
 
 `setup-project` also writes `.claude/beacon`, so shell mode works in the chat too:
 `! .claude/beacon log -n 5`, `! .claude/beacon transcript -n 40`, `! .claude/beacon status`

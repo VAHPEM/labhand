@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
-"""<run>/graph.json (written with graph.html, from the same dict) and graph.html's escaping of hostile
-ledger text. Selectors: `-k graph_json` (part 1), `-k graph_xss` (part 2)."""
+"""<run>/graph.json (read by the ccbridge run board; beacon writes no HTML page) and hostile ledger text in it.
+Selectors: `-k graph_json` (part 1), `-k graph_xss` (part 2)."""
 import json
 import os
-import re
 import subprocess
 import sys
 
@@ -16,12 +15,6 @@ TOP_KEYS = {"schema", "title", "dir", "generated", "integrity", "paused", "next"
             "hard", "stops", "decisions", "events"}
 NODE_KEYS = {"id", "kind", "parent", "title", "status", "source", "priority", "rationale", "reason", "assumption",
              "candidate", "remaining", "near", "blocked_by", "ev", "ev_unique", "evidence"}
-
-
-def _block(html):
-    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
-    assert m, "data block missing"
-    return m.group(1)
 
 
 def _read(path):
@@ -37,12 +30,11 @@ def _env(L):
 
 # ---------------------------------------------------------------- part 1: graph.json
 
-def test_graph_json_written_next_to_graph_html_with_the_same_data(make_run):
+def test_graph_json_written_with_the_schema_keys(make_run):
     L = make_run()
     L.add_node("P1", "ключ — derived from the build timestamp ✓")
-    html_path = board.write_board(L)
-    jpath = os.path.join(os.path.dirname(html_path), "graph.json")
-    assert board.graph_json_path(L) == jpath and os.path.isfile(jpath)
+    jpath = board.write_board(L)
+    assert board.graph_json_path(L) == jpath == os.path.join(L.dir, "graph.json") and os.path.isfile(jpath)
     raw = _read(jpath)
     g = json.loads(raw)
     assert g["schema"] == "beacon.graph/1"
@@ -50,10 +42,9 @@ def test_graph_json_written_next_to_graph_html_with_the_same_data(make_run):
     assert all(set(n) == NODE_KEYS for n in g["nodes"])
     assert set(g["integrity"]) == {"ok", "why"}
     assert set(g["gate"]) == {"stops", "forced", "stall", "idle", "lighthouse_calls", "last_decision"}
-    # the same dict object: identical to what graph.html embeds, `generated` included
-    assert g == json.loads(_block(_read(html_path)))
-    assert "ключ — derived from the build timestamp ✓" in raw     # UTF-8, not \u-escaped
+    assert "ключ — derived from the build timestamp ✓" in raw     # UTF-8, not \\u-escaped
     assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]
+    assert not os.path.exists(os.path.join(L.dir, "graph.html"))
 
 
 def test_graph_json_is_written_atomically_in_the_same_dir(make_run, monkeypatch):
@@ -67,27 +58,17 @@ def test_graph_json_is_written_atomically_in_the_same_dir(make_run, monkeypatch)
         return real(src, dst)
     monkeypatch.setattr(board.os, "replace", spy)
     board.write_board(L)
-    assert [os.path.basename(d) for _, d in seen] == ["graph.html", "graph.json"]
+    assert [os.path.basename(d) for _, d in seen] == ["graph.json"]
 
 
-def test_graph_json_failure_never_breaks_graph_html(make_run):
+def test_graph_json_failed_write_leaves_no_temp_file(make_run):
     L = make_run()
     os.mkdir(board.graph_json_path(L))          # os.replace onto a directory fails
-    path = board.write_board(L)                 # must not raise
-    assert _block(_read(path))
-    assert os.path.isdir(board.graph_json_path(L))
-    assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]   # no temp file left behind
-    board.refresh_if_open(L)                    # the hooks' path: never raises either
-
-
-def test_graph_json_failed_html_write_leaves_no_temp_file(make_run):
-    """Bug fixed with this change: a failed write left <run>/graph.html.<pid>.tmp behind."""
-    L = make_run()
-    os.mkdir(board.board_path(L))
     with pytest.raises(OSError):
         board.write_board(L)
-    assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]
-    board.refresh_if_open(L)                    # swallowed on the hooks' path
+    assert os.path.isdir(board.graph_json_path(L))
+    assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]   # no temp file left behind
+    board.refresh_if_open(L)                    # the hooks' path: never raises
 
 
 def test_graph_json_unwritable_dir_does_not_raise_from_hooks_path(make_run):
@@ -95,8 +76,7 @@ def test_graph_json_unwritable_dir_does_not_raise_from_hooks_path(make_run):
     board.write_board(L)
     os.chmod(L.dir, 0o500)
     try:
-        board.refresh_if_open(L)                # both writes fail: still silent
-        assert board.write_graph_json(L, {"schema": board.SCHEMA}) is None
+        board.refresh_if_open(L)                # the write fails: still silent
     finally:
         os.chmod(L.dir, 0o700)
 
@@ -109,7 +89,6 @@ def test_graph_json_rewritten_by_the_hooks(make_run):
                    input=json.dumps({"tool_name": "mcp__beacon__add_node", "tool_response": "ok"}), text=True)
     g = json.loads(_read(board.graph_json_path(L)))
     assert any(n["title"] == "added after the page was written" for n in g["nodes"])
-    assert g == json.loads(_block(_read(board.board_path(L))))
 
 
 def test_graph_json_written_by_the_graph_command(make_run):
@@ -118,9 +97,10 @@ def test_graph_json_written_by_the_graph_command(make_run):
                        timeout=60, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-2000:]
     assert json.loads(_read(board.graph_json_path(L)))["schema"] == "beacon.graph/1"
+    assert r.stdout.strip() == "graph: " + board.graph_json_path(L)
 
 
-# ---------------------------------------------------------------- part 2: hostile text in graph.html
+# ---------------------------------------------------------------- part 2: hostile text in graph.json
 
 PAYLOADS = ["</script><img src=x onerror=alert(1)>", "<!--", '" onmouseover="x', " ", " ", "&amp;</SCRIPT>"]
 HOSTILE = "pre " + " | ".join(PAYLOADS) + " post"
@@ -141,20 +121,10 @@ def _hostile_run(make_run):
     return L
 
 
-def test_graph_xss_payloads_never_reach_the_page_raw(make_run):
+def test_graph_xss_graph_json_carries_the_original_strings(make_run):
+    """graph.json is plain JSON: hostile text round-trips exactly; escaping is the reader's (the run board's) job."""
     L = _hostile_run(make_run)
-    html = _read(board.write_board(L))
-    for p in PAYLOADS:
-        assert p not in html, p
-    assert html.lower().count("</script") == 2        # only the page's own two closers
-    block = _block(html)
-    for ch in "<>&  ":
-        assert ch not in block, repr(ch)
-
-
-def test_graph_xss_embedded_json_parses_back_to_the_original_strings(make_run):
-    L = _hostile_run(make_run)
-    d = json.loads(_block(_read(board.write_board(L))))
+    d = json.loads(_read(board.write_board(L)))
     n = next(x for x in d["nodes"] if x["id"] == "P1.S1")
     p1 = next(x for x in d["nodes"] if x["id"] == "P1")
     assert n["title"] == "title " + HOSTILE and n["rationale"] == "why " + HOSTILE
@@ -162,26 +132,6 @@ def test_graph_xss_embedded_json_parses_back_to_the_original_strings(make_run):
     assert p1["candidate"] == "cand " + HOSTILE
     assert d["questions"][0]["question"] == "question " + HOSTILE
     assert d["stops"][0]["said"] == "said " + HOSTILE and d["stops"][0]["reply"] == "reply " + HOSTILE
-    # graph.json carries the same strings, unescaped (plain JSON for ccbridge); it differs from the embedded
-    # dict only by evidence `content`, which graph.html leaves out
-    assert board.html_data(json.loads(_read(board.graph_json_path(L)))) == d
-
-
-def test_graph_xss_script_json_escapes_every_dangerous_char():
-    s = board.script_json({"k<>&  ": ["</script>", "<!--", "a&b", "  "]})
-    for ch in "<>&  ":
-        assert ch not in s
-    assert json.loads(s) == {"k<>&  ": ["</script>", "<!--", "a&b", "  "]}
-
-
-def test_graph_xss_dom_is_built_from_text_only():
-    """Pins the audit of the inline JavaScript: no HTML sinks, no URLs or attributes built from data."""
-    page = board.PAGE
-    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "setAttribute", ".href",
-                 ".src", "javascript:", "eval(", "new Function", "<!--"):
-        assert sink not in page, sink
-    assert page.count("/*DATA*/") == 1          # the placeholder sits only inside the data <script>
-    assert "textContent = String(text)" in page
 
 
 # ---------------------------------------------------------------- part 4: evidence content and decision events
@@ -204,7 +154,6 @@ def test_graph_json_evidence_entries_carry_kind_ts_content_truncated(make_run):
     assert first["kind"] == "file" and first["content"] == "line one\nline two" and first["truncated"] is False
     assert isinstance(first["ts"], float) and abs(first["ts"] - L.events()[-2]["ts"]) < 1e-6
     assert second["kind"] == "output" and second["content"] == "" and second["truncated"] is False
-    assert board.html_data(g) == json.loads(_block(_read(board.board_path(L))))
 
 
 def test_graph_json_evidence_content_capped_at_4000(make_run, monkeypatch):
@@ -231,11 +180,6 @@ def test_graph_json_evidence_hostile_content_round_trips(make_run):
     g = json.loads(_read(board.graph_json_path(L)))
     e = next(n for n in g["nodes"] if n["id"] == a)["evidence"][0]
     assert e["content"] == HOSTILE
-    html = _read(board.board_path(L))
-    blk = _block(html)
-    for raw in ("</script><img", "<!--", " ", " "):
-        assert raw not in blk
-    assert "content" not in json.loads(blk)["nodes"][-1]["evidence"][0]    # graph.html never embeds content
 
 
 def test_graph_json_evidence_events_list_the_decisions(make_run):
@@ -274,8 +218,6 @@ def test_graph_json_evidence_events_list_the_decisions(make_run):
     assert by["config"]["verdict"] == "hard_forced=50" and by["config"]["node"] is None
     # a worker's own add_node is not a decision (only the human's / orchestrator's leads are)
     assert sum(1 for e in ev if e["op"] == "add_node") == 1
-    blk = _block(_read(board.board_path(L)))
-    assert "</script><img" not in blk and json.loads(blk)["events"] == ev
 
 
 def test_graph_json_evidence_events_capped_newest_kept(make_run, monkeypatch):
@@ -321,8 +263,7 @@ def test_graph_json_atomic_write_never_follows_a_planted_symlink(make_run, tmp_p
     L.add_node("P1", "PWNED-MARKER")
     victim = tmp_path / "victim.txt"
     victim.write_text("original\n")
-    for name in ("graph.json", "graph.html"):
-        os.symlink(victim, os.path.join(L.dir, f"{name}.{os.getpid()}.tmp"))
+    os.symlink(victim, os.path.join(L.dir, f"graph.json.{os.getpid()}.tmp"))
     real = board.tempfile.mkstemp
     made = []
 
@@ -334,9 +275,9 @@ def test_graph_json_atomic_write_never_follows_a_planted_symlink(make_run, tmp_p
     with um.patch.object(board.tempfile, "mkstemp", spy):
         board.write_board(L)
     assert victim.read_text() == "original\n"
-    assert [os.path.dirname(p) for p in made] == [L.dir, L.dir]
+    assert [os.path.dirname(p) for p in made] == [L.dir]
     assert "PWNED-MARKER" in _read(board.graph_json_path(L))
-    assert oct(os.stat(board.board_path(L)).st_mode & 0o777) == "0o644"
+    assert oct(os.stat(board.graph_json_path(L)).st_mode & 0o777) == "0o644"
 
 
 def test_graph_json_failed_write_removes_its_random_temp_file(make_run, monkeypatch):
@@ -347,22 +288,6 @@ def test_graph_json_failed_write_removes_its_random_temp_file(make_run, monkeypa
     assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]
 
 
-def test_graph_json_html_leaves_out_evidence_content(make_run):
-    """F3: graph.html does not embed evidence `content` (the page never shows it); graph.json keeps it."""
-    L = make_run()
-    s = L.add_node("P1", "solution with output")
-    for i in range(6):
-        L.attach_evidence(s, f"tool output {i}", content=("<script>x</script> " * 120) + str(i))
-    html = _read(board.write_board(L))
-    hd = json.loads(_block(html))
-    jd = json.loads(_read(board.graph_json_path(L)))
-    hev = next(n for n in hd["nodes"] if n["id"] == s)["evidence"]
-    jev = next(n for n in jd["nodes"] if n["id"] == s)["evidence"]
-    assert len(hev) == len(jev) == 6
-    assert all("content" not in e for e in hev) and all(e["content"] for e in jev)
-    assert board.html_data(jd) == hd and len(html) < 40000
-
-
 _RACE_CHILD = r"""
 import sys, time
 sys.path.insert(0, sys.argv[1])
@@ -370,10 +295,10 @@ from beacon.ledger import Ledger
 from beacon import board
 L = Ledger(sys.argv[2])
 if sys.argv[3] == "A":
-    orig = board.write_graph_json
+    orig = board._write_atomic
     def slow(*a, **k):
         time.sleep(1.0); return orig(*a, **k)
-    board.write_graph_json = slow
+    board._write_atomic = slow
     print("go", flush=True)
 else:
     L.add_node("P1", "sol B added by the later writer", actor="worker")
@@ -381,9 +306,9 @@ board.write_board(L)
 """
 
 
-def test_graph_json_concurrent_writers_leave_matching_files(make_run):
-    """F4: writer A is slow between graph.html and graph.json; writer B writes both meanwhile. With the
-    graph.lock flock B waits, so graph.html and graph.json always come from one snapshot."""
+def test_graph_json_concurrent_writers_newest_snapshot_wins(make_run):
+    """F4: writer A takes its snapshot, then is slow before writing; writer B adds a node and writes meanwhile.
+    With the graph.lock flock B waits for A, so A's older snapshot never overwrites B's newer one."""
     L = make_run()
     L.add_node("P1", "sol A")
     board.write_board(L)
@@ -391,14 +316,13 @@ def test_graph_json_concurrent_writers_leave_matching_files(make_run):
     a = subprocess.Popen([sys.executable, "-c", _RACE_CHILD, ROOT, L.dir, "A"], env=env, stdout=subprocess.PIPE)
     try:
         import time
-        time.sleep(0.4)        # A holds the lock and sleeps before its graph.json step
+        time.sleep(0.4)        # A holds the lock and sleeps before its write
         b = subprocess.run([sys.executable, "-c", _RACE_CHILD, ROOT, L.dir, "B"], env=env, timeout=30)
     finally:
         a.wait(timeout=30)
     assert a.returncode == 0 and b.returncode == 0
-    hd = json.loads(_block(_read(board.board_path(L))))
     jd = json.loads(_read(board.graph_json_path(L)))
-    assert board.html_data(jd) == hd and any(n["title"].startswith("sol B") for n in jd["nodes"])
+    assert any(n["title"].startswith("sol B") for n in jd["nodes"])
 
 
 def test_graph_json_lock_wait_is_bounded(make_run, monkeypatch):

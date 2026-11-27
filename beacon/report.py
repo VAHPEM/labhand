@@ -2,7 +2,6 @@
 """beacon.report — what the human reads when a run stops (REPORT.md), and the
 graph view. Near-done work goes first: a stop is a checkpoint, and the cheapest
 thing to do next is usually to resume exactly there."""
-import html
 import json
 import os
 import re
@@ -110,23 +109,6 @@ def render_mermaid(L):
     for st in sorted(used):
         out.append(f"  classDef st_{st} {_STATUS_STYLE.get(st, 'fill:#fff,stroke:#888')}")
     return "\n".join(out)
-
-
-def render_html(L):
-    """A self-contained page that renders the mermaid graph (mermaid from a CDN)."""
-    mer = html.escape(render_mermaid(L), quote=False)
-    title = html.escape(L.title() or "beacon")
-    return f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>{title} — beacon graph</title>
-<style>body{{font-family:system-ui,sans-serif;margin:24px}}</style></head>
-<body><h2>{title}</h2><pre class="mermaid">
-{mer}
-</pre>
-<script type="module">
-import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
-mermaid.initialize({{startOnLoad:true, securityLevel:'strict'}});
-</script></body></html>
-"""
 
 
 def write_report(L, decision=None, integrity=None):

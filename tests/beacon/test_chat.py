@@ -227,16 +227,15 @@ def test_pause_resume_and_lighthouse_flags(make_run):
     assert L.verify_integrity()[0]
 
 
-def test_graph_command_writes_and_opens(make_run):
+def test_graph_command_writes_graph_json_and_never_opens(make_run):
     L = make_run()
     opened = []
     r = chat.handle(L, "beacon: graph", opener=lambda url: opened.append(url) or True)
-    path = os.path.join(L.dir, "graph.html")
-    assert r["block"] and os.path.exists(path) and opened == ["file://" + path] and "Opened" in r["show"]
-    r = chat.handle(L, "beacon: graph nopen", opener=lambda url: opened.append(url) or True)
-    assert len(opened) == 1 and "Open it in a browser" in r["show"]
-    r = chat.handle(L, "beacon: graph", opener=lambda url: 1 / 0)          # no browser: just the path
-    assert "Open it in a browser" in r["show"]
+    path = os.path.join(L.dir, "graph.json")
+    assert r["block"] and os.path.exists(path) and path in r["show"] and not opened
+    assert "read by the ccbridge run board" in r["show"].lower()
+    assert not os.path.exists(os.path.join(L.dir, "graph.html"))
+    assert json.load(open(path, encoding="utf-8"))["schema"] == "beacon.graph/1"
 
 
 def test_pick_overrides_the_order(make_run):

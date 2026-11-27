@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""The visual graph page and the gate's handling of the human's pause / lighthouse request."""
+"""graph.json (no HTML page) and the gate's handling of the human's pause / lighthouse request."""
 import json
 import os
-import re
 import subprocess
 import sys
 
@@ -12,10 +11,9 @@ from beacon.gate import on_stop
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def _data(html):
-    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
-    assert m, "data block missing"
-    return json.loads(m.group(1))
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def _sample(L):
@@ -30,10 +28,18 @@ def _sample(L):
     L.ask("need_info", "Which sample build should I use?", node_id="P1.S1.A1")
 
 
+def _hook(L, event, payload):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BEACON_", "ANTHROPIC_"))}
+    env.update(PYTHONPATH=ROOT, BEACON_RUN=L.dir)
+    return subprocess.run([sys.executable, "-m", "beacon.hooks", event], env=env, timeout=60,
+                          input=json.dumps(payload), text=True, capture_output=True)
+
+
 def test_board_contains_the_ledger(make_run):
     L = make_run()
     _sample(L)
-    d = _data(board.render_board(L))
+    d = _read_json(board.write_board(L))
+    assert d["schema"] == "beacon.graph/1"
     ids = {n["id"]: n for n in d["nodes"]}
     assert set(ids) >= {"P1", "P2", "P1.S1", "P1.S1.A1", "P1.A1"}
     assert ids["P1.A1"]["status"] == "dead_end" and ids["P1.A1"]["assumption"].startswith("the flag is stored")
@@ -43,48 +49,115 @@ def test_board_contains_the_ledger(make_run):
     assert d["integrity"]["ok"] and d["paused"] is False
 
 
-def test_board_cannot_be_broken_out_of(make_run):
-    L = make_run()
-    L.add_node("P1", "</script><script>alert(1)</script> <!-- x")
-    html = board.render_board(L)
-    block = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S).group(1)
-    assert "<" not in block                       # every < in the data is <
-    assert _data(html)["nodes"][-1]["title"].startswith("</script><script>")
-    assert "innerHTML" not in html                # rendered with textContent only
-    assert "http://" not in html and "https://" not in html   # no external resources
-
-
 def test_write_board_and_refresh_only_once_opened(make_run):
     L = make_run()
     board.refresh_if_open(L)
-    assert not os.path.exists(board.board_path(L))
+    assert not os.path.exists(board.graph_json_path(L))
     path = board.write_board(L)
+    assert path == board.graph_json_path(L)
     L.add_node("P1", "a new hypothesis here")
     board.refresh_if_open(L)
-    with open(path, encoding="utf-8") as fh:
-        assert any(n["id"] == "P1.S1" for n in _data(fh.read())["nodes"])
+    assert any(n["id"] == "P1.S1" for n in _read_json(path)["nodes"])
     assert not [f for f in os.listdir(L.dir) if f.endswith(".tmp")]
 
 
 def test_hooks_refresh_the_open_board(make_run):
     L = make_run(k_stall=99, k_idle=99)
     path = board.write_board(L)
-    L.add_node("P1", "added after the page was written")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("BEACON_", "ANTHROPIC_"))}
-    env.update(PYTHONPATH=ROOT, BEACON_RUN=L.dir)
-    subprocess.run([sys.executable, "-m", "beacon.hooks", "post-tool-use"], env=env, timeout=60,
-                   input=json.dumps({"tool_name": "mcp__beacon__add_node", "tool_response": "ok"}), text=True)
-    with open(path, encoding="utf-8") as fh:
-        assert any(n["title"] == "added after the page was written" for n in _data(fh.read())["nodes"])
+    L.add_node("P1", "added after the graph was written")
+    _hook(L, "post-tool-use", {"tool_name": "mcp__beacon__add_node", "tool_response": "ok"})
+    assert any(n["title"] == "added after the graph was written" for n in _read_json(path)["nodes"])
 
 
-def test_cli_graph(make_run, capsys):
+def test_hooks_leave_an_unopened_graph_alone(make_run):
+    L = make_run(k_stall=99, k_idle=99)
+    L.add_node("P1", "nobody asked for the graph")
+    _hook(L, "post-tool-use", {"tool_name": "mcp__beacon__add_node", "tool_response": "ok"})
+    assert not os.path.exists(board.graph_json_path(L))
+
+
+def test_cli_graph(make_run, capsys, monkeypatch):
+    import webbrowser
+
+    from beacon import cli
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    L = make_run()
+    for argv in (["graph", "--run", L.dir], ["graph", "--no-open", "--run", L.dir],
+                 ["graph", "--format", "board", "--run", L.dir], ["graph", "--format", "json", "--run", L.dir]):
+        assert cli.main(argv) == 0
+        assert capsys.readouterr().out.strip() == f"graph: {board.graph_json_path(L)}"
+        assert _read_json(board.graph_json_path(L))["schema"] == "beacon.graph/1"
+    assert opened == []                                     # never opens a browser
+    assert cli.main(["graph", "--format", "mermaid", "--run", L.dir]) == 0
+    assert capsys.readouterr().out.startswith("flowchart TD")
+    out = os.path.join(L.dir, "elsewhere.json")
+    assert cli.main(["graph", "-o", out, "--run", L.dir]) == 0
+    assert _read_json(out)["schema"] == "beacon.graph/1"
+
+
+def test_cli_graph_html_format_is_gone(make_run, capsys):
+    import pytest
+
+    from beacon import cli
+    L = make_run()
+    with pytest.raises(SystemExit):
+        cli.main(["graph", "--format", "html", "--run", L.dir])
+    capsys.readouterr()
+    assert not os.path.exists(os.path.join(L.dir, "graph.html"))
+
+
+# ------------------------------------------------------------------ no_graph_html
+def test_no_graph_html_from_beacon_graph(make_run, capsys):
     from beacon import cli
     L = make_run()
     assert cli.main(["graph", "--no-open", "--run", L.dir]) == 0
-    assert os.path.exists(os.path.join(L.dir, "graph.html")) and "graph: file://" in capsys.readouterr().out
-    assert cli.main(["graph", "--format", "mermaid", "--run", L.dir]) == 0
-    assert capsys.readouterr().out.startswith("flowchart TD")
+    assert cli.main(["graph", "--format", "board", "--run", L.dir]) == 0
+    capsys.readouterr()
+    assert os.path.exists(board.graph_json_path(L))
+    assert not [f for f in os.listdir(L.dir) if f.endswith(".html")]
+
+
+def test_no_graph_html_from_the_hooks(make_run):
+    L = make_run(k_stall=99, k_idle=99)
+    board.write_board(L)
+    L.add_node("P1", "a change the hooks see")
+    _hook(L, "post-tool-use", {"tool_name": "mcp__beacon__add_node", "tool_response": "ok"})
+    _hook(L, "stop", {"session_id": "s", "last_assistant_message": "working on it"})
+    assert any(n["title"] == "a change the hooks see" for n in _read_json(board.graph_json_path(L))["nodes"])
+    assert not [f for f in os.listdir(L.dir) if f.endswith(".html")]
+
+
+def test_no_graph_html_old_page_still_triggers_refresh_and_stays_byte_identical(make_run):
+    """A run made by an older beacon has only graph.html: it still counts as "opened", gets graph.json from now
+    on, and the old page is Ve's data: never rewritten, never deleted."""
+    L = make_run(k_stall=99, k_idle=99)
+    old = os.path.join(L.dir, "graph.html")
+    blob = "<!DOCTYPE html><html><body>old beacon page ✓</body></html>\n".encode("utf-8")
+    with open(old, "wb") as fh:
+        fh.write(blob)
+    st = os.stat(old)
+    assert not os.path.exists(board.graph_json_path(L))
+    L.add_node("P1", "seen through the old page")
+    _hook(L, "post-tool-use", {"tool_name": "mcp__beacon__add_node", "tool_response": "ok"})
+    assert any(n["title"] == "seen through the old page" for n in _read_json(board.graph_json_path(L))["nodes"])
+    L.add_node("P1", "second change")
+    board.refresh_if_open(L)
+    assert any(n["title"] == "second change" for n in _read_json(board.graph_json_path(L))["nodes"])
+    with open(old, "rb") as fh:
+        assert fh.read() == blob
+    assert os.stat(old).st_mtime_ns == st.st_mtime_ns and os.stat(old).st_ino == st.st_ino
+
+
+def test_no_graph_html_old_page_only_refresh_in_process(make_run):
+    L = make_run()
+    old = os.path.join(L.dir, "graph.html")
+    with open(old, "wb") as fh:
+        fh.write(b"old")
+    board.refresh_if_open(L)
+    assert _read_json(board.graph_json_path(L))["schema"] == "beacon.graph/1"
+    with open(old, "rb") as fh:
+        assert fh.read() == b"old"
 
 
 # ------------------------------------------------------------------ gate: the human's requests
