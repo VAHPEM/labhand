@@ -373,6 +373,7 @@ cells. Menu-word queries cost the most elsewhere: `Cancel`/`Log` returned ~180 m
 | `invoke_menu`: `window_not_key … focused=Some(N)` | you passed a placeholder id; use window `N` from the message |
 | an app came to the front unexpectedly | `launch_app` with a document URL activates the app; launch without URLs, then open the document another way |
 | `security_prompt_protected` | input would land on a macOS security / consent prompt; that is the person's call |
+| `vm_*` fails with OSStatus -1743 although Terminal / Claude are allowed | macOS charges utmctl's Apple Events to the caller tree's responsible process (node under Desktop Commander), which it never prompts for; labhand runs utmctl as a launchd job to avoid it: cause, route and the tccd diagnosis in `docs/UTM.md` |
 | daemon questions | `cua-driver status` (socket, pid, permission mode, policies), `cua-driver doctor` |
 
 ## Summary (moved from CLAUDE.md, 2026-11-23)

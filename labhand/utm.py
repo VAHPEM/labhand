@@ -39,7 +39,7 @@ import shutil
 import subprocess
 import time
 
-from . import hosts, remote
+from . import _utm_launchd, hosts, remote
 from .hosts import workdir as _wd, workdir_win as _wdw  # noqa: F401
 from ._result import VMResult, public_tool
 
@@ -57,12 +57,30 @@ def utmctl_path():
     return None
 
 
-AUTOMATION_DENIED = ("macOS refused this process Automation access to UTM (OSStatus -1743), so utmctl sees no "
-                     "VM at all. Allow it in System Settings > Privacy & Security > Automation (the app that runs "
-                     "labhand, e.g. Terminal or Claude, > UTM), or run labhand from Terminal.app. utmctl said: ")
+AUTOMATION_DENIED = ("macOS refused utmctl's Apple Events to UTM (OSStatus -1743), so utmctl sees no VM at all. "
+                     "macOS charges them to the RESPONSIBLE process of the caller's tree (e.g. /usr/local/bin/node "
+                     "under Desktop Commander / ccbridge), not to Terminal or Claude; a hardened app without the "
+                     "apple-events entitlement is denied with no prompt, so no Automation grant helps. labhand runs "
+                     "utmctl as a launchd job (launchctl bootstrap gui/<uid>) to avoid this; that route was "
+                     "unavailable (no GUI session such as SSH, LABHAND_UTM_LAUNCHD=0, launchctl failed) or refused too. "
+                     "Fix: call labhand from the logged-in GUI session, or from Terminal.app; if tccd names "
+                     "responsible=com.utmapp.utmctl, allow utmctl > UTM in System Settings > Privacy & Security > "
+                     "Automation. Diagnose: `/usr/bin/log show --last 30s --style compact --predicate 'process == \"tccd\"' "
+                     "| grep -i appleevents` right after utmctl (docs/UTM.md). utmctl said: ")
 
 
 def _run_utmctl(exe, args, timeout):
+    """(rc, output) of utmctl: as a launchd job first (see labhand._utm_launchd), else a direct call."""
+    via_launchd = _utm_launchd.run(exe, args, timeout)
+    if via_launchd is not None and "-1743" not in (via_launchd[1] or ""):
+        return via_launchd
+    direct = _run_direct(exe, args, timeout)     # route unavailable, or refused (-1743): try a direct call
+    if via_launchd is not None and (direct[0] is None or "-1743" in direct[1]):
+        return via_launchd
+    return direct
+
+
+def _run_direct(exe, args, timeout):
     try:
         p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:

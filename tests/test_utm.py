@@ -9,6 +9,12 @@ ENV = {"KALI_HOST": "k", "KALI_USER": "u", "KALI_UTM_VM": "Kali Linux",
        "WIN_HOST": "w", "WIN_USER": "u"}                      # windows: no UTM VM name
 
 
+@pytest.fixture(autouse=True)
+def _direct_utmctl(monkeypatch):
+    """These tests run fake utmctl scripts directly; the launchd route has its own tests (test_utm_launchd)."""
+    monkeypatch.setenv("LABHAND_UTM_LAUNCHD", "0")
+
+
 class FakeUTM:
     def __init__(self, help_has_snapshot=False):
         self.state = {"Kali Linux": "started"}
