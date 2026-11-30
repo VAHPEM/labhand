@@ -66,6 +66,8 @@ def board_data(L):
         decisions = []
     ok, why = L.verify_integrity()
     g = L.gate_state()
+    # Experiment mode only (beacon/EXPERIMENT.md): the run budget, additive; default runs have no such key.
+    extra = {"experiment": L.budget_state()} if L.config().get("experiment_mode") else {}
     return {
         "schema": SCHEMA, "title": L.title(), "dir": L.dir, "generated": time.time(),
         "integrity": {"ok": ok, "why": why}, "paused": bool(L.human_flags().get("paused")),
@@ -74,7 +76,7 @@ def board_data(L):
                       for q in L.questions("open")],
         "gate": {k: g.get(k) for k in ("stops", "forced", "stall", "idle", "lighthouse_calls", "last_decision")},
         "hard": L.config().get("hard_forced"), "stops": stops, "decisions": decisions,
-        "events": decision_events(L),
+        "events": decision_events(L), **extra,
     }
 
 
@@ -85,7 +87,7 @@ WHY_MAX = 2000
 # Bookkeeping types (evidence, start, ask, delivered, waiting, gate, near_done, vm_baseline, ...) stay out.
 DECISION_EVENTS = ("status", "propose_done", "verify", "verify_forced", "set_verify", "propose_problem",
                    "accept_problem", "reject_problem", "followup_problem", "reopen", "answer", "approved", "pick",
-                   "decision", "flag", "config", "human_flag", "watch_end")
+                   "decision", "flag", "config", "human_flag", "watch_end", "budget_settle")
 _ACTOR = {"worker": "worker", "human": "human", "orchestrator": "orchestrator"}   # everything else: beacon
 
 
@@ -120,6 +122,10 @@ def _verdict_why(etype, p):
     elif etype in ("config", "human_flag"):
         key = p.get("key") or p.get("flag")
         verdict = f"{key}={json.dumps(p.get('value'), ensure_ascii=False, default=str)}"
+    elif etype == "budget_settle":     # one row for the run; each problem's status shows on its node
+        node = None
+        verdict = "inconclusive (budget)"
+        why = f"{p.get('why') or ''}: {p.get('detail') or ''}".strip(": ")
     elif etype == "add_node":
         verdict, why = "lead", p.get("title") or ""
     else:   # flag, watch_end

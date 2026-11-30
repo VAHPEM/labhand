@@ -151,6 +151,10 @@ def cmd_init(args):
                       problems, config=cfg,
                       workdir=args.workdir or os.path.dirname(os.path.abspath(args.checklist)))
     print(f"created {L.path} with {len(problems)} problem(s)")
+    budgets = [k for k in ("budget_sessions", "budget_usd", "budget_tokens") if cfg.get(k)]
+    if budgets and not cfg.get("experiment_mode"):
+        print(f"warning: {', '.join(budgets)} set without experiment_mode=true: the budgets are read only in "
+              "experiment mode (beacon/EXPERIMENT.md)", file=sys.stderr)
     for i, p in enumerate(problems, 1):
         size = len(str(p.get("rationale") or "").replace("\n", " | "))
         if size > NOTE_SHOW:

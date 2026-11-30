@@ -172,11 +172,51 @@ STEP_BACK = ("You seem stuck ({why}). Before more of the same, step back: (1) re
              "be a decoy.")
 
 
+EXPERIMENT_LINE = ("Experiment mode: stay within the locked plan; if the evidence cannot settle a problem within the "
+                   "budget, say so with the evidence (the orchestrator may set it inconclusive).")
+
+
+def budget_line(L):
+    """One line: the run's budget and what is spent (experiment mode)."""
+    b = L.budget_state()
+    bu, sp = b["budget"], b["spent"]
+    parts = []
+    if bu["budget_sessions"]:
+        parts.append(f"{sp['sessions']} of {bu['budget_sessions']} session(s)")
+    if bu["budget_usd"]:
+        parts.append(f"${sp['usd']:.2f} of ${float(bu['budget_usd']):.2f}")
+    if bu["budget_tokens"]:
+        parts.append(f"{sp['tokens']} of {bu['budget_tokens']} tokens")
+    return ("Budget spent: " + ", ".join(parts) + "." if parts else "No run budget is set.") + \
+        (f" Exhausted: {b['exhausted']}." if b["exhausted"] else "")
+
+
+def stall_report(L, g, audit=()):
+    """Experiment mode: why the gate let a stuck run stop, and the orchestrator's two moves. Pure (reads only)."""
+    nxt = L.next_node()
+    open_nodes = [n["id"] for n in L.workable()]
+    lines = [f"The worker is stuck: {int(g.get('stall', 0))} stop(s) without a conclusion, {int(g.get('idle', 0))} "
+             f"without new evidence (last conclusion at progress count {int(g.get('last_progress', 0))}, ledger seq "
+             f"{L.last_seq()}). Experiment mode: no lighthouse; the run stops for the orchestrator."]
+    if audit:
+        lines.append("Near-done claims without new evidence: " + ", ".join(audit) + ".")
+    lines.append("Open nodes: " + (", ".join(open_nodes[:12]) if open_nodes else "none") + ".")
+    if nxt is not None:
+        lines.append(f"Next node: {nxt['id']} \"{nxt['title'][:200]}\".")
+    lines.append(budget_line(L))
+    lines.append("The orchestrator's moves: set the problem inconclusive with a reason, or add a lead within the "
+                 "locked plan (add_node / reopen / pick as orchestrator), which resets the counters.")
+    return "\n".join(lines)
+
+
 def build_nudge(L, g, text, lh=None, waiting=None, answered=(), flags=(), asked=None, choice=False,
                 review_note="", picked=None, approved=None, cfg=None, followups=None):
     probs = L.problems()
     open_p = L.open_problems()
     lines = [f"Beacon ledger: {len(open_p)} of {len(probs)} problem(s) still open, so the run is not finished."]
+    experiment = bool((cfg or {}).get("experiment_mode"))
+    if experiment:
+        lines.append(EXPERIMENT_LINE + " " + budget_line(L))
     # Stuck: the step-back comes first (the nudge is capped; this is the part that must not be cut). The
     # lighthouse's own review, written by Opus from the ledger, the evidence and the worker's actual steps,
     # goes before the generic reminder.
@@ -188,7 +228,7 @@ def build_nudge(L, g, text, lh=None, waiting=None, answered=(), flags=(), asked=
     if lh and lh.get("review"):
         lines.append(f"The lighthouse reviewer (Opus) read your ledger, evidence and steps, and asks you to step back "
                      f"first: {lh['review']}")
-    if stall_n >= stall_at or idle_n >= 2 or dry:
+    if not experiment and (stall_n >= stall_at or idle_n >= 2 or dry):
         why = (f"{stall_n} stops without concluding anything" if stall_n >= stall_at else
                f"{idle_n} stops without new evidence" if idle_n >= 2 else "the reviewer found nothing new")
         lines.append(STEP_BACK.format(why=why))
@@ -445,12 +485,20 @@ def on_stop(L, inp, lighthouse=None, now=None, classifier=None, rotate=False, fo
         return finish("allow", "possible_refusal", report=(
             "The worker's last message looks like a refusal. The gate does not push through refusals: "
             "decide whether the task is legitimate and how to scope it, then resume.\n> " + text[:600]))
+    experiment = bool(cfg.get("experiment_mode"))
+    if experiment and L.open_problems():
+        b = L.budget_state()
+        if b["exhausted"]:
+            settled = L.settle_inconclusive(b["exhausted"], budget_line(L), actor="gate")
+            return finish("allow", "budget_exhausted", report=(
+                f"The run budget is spent ({b['exhausted']}). {budget_line(L)} Set inconclusive: "
+                + (", ".join(settled) or "none") + "."))
     # Asked through the ask tool during this turn (before anything the gate itself records below).
     recent_qs = [q for q in L.questions() if q["seq"] > prev_seq]
     recent_ask = bool(recent_qs)
     # Work the worker listed as not done becomes nodes (read once per distinct message).
     fu = None
-    if followup is not None and cfg.get("followup_policy", "work") != "off":
+    if followup is not None and cfg.get("followup_policy", "work") != "off" and not experiment:
         from .followups import lists_leftovers, message_hash
         h = message_hash(text)
         seen = list(g.get("followup_seen", []) or [])
@@ -545,7 +593,11 @@ def on_stop(L, inp, lighthouse=None, now=None, classifier=None, rotate=False, fo
     fu_asked = ((fu or {}).get("applied") or {}).get("human") or []
     # Measured 2026-11-12: a prose question ("ascending or descending?") was never read because the worker had
     # asked two other questions through ask() in the same turn. Now it is read; the classifier sees those questions.
-    if asks_question(text) and classifier is not None:
+    # Experiment mode: a stop that is going to end as stalled makes no model call (the classifier's answer would
+    # not change that; the orchestrator reads the message).
+    exp_stalled = experiment and lh is None and (g["stall"] >= int(cfg["k_stall"]) or g["idle"] >= int(cfg["k_idle"])
+                                                 or bool(_near_done_audit(L, g, cfg)))
+    if asks_question(text) and classifier is not None and not exp_stalled:
         c = _classify(L, classifier, text, cfg, asked=recent_qs)
         if recent_ask and c["source"] == "heuristic" and c["kind"] == "need_info":
             c = dict(c, kind="rhetorical")   # keywords cannot tell a new question from one just asked
@@ -597,6 +649,13 @@ def on_stop(L, inp, lighthouse=None, now=None, classifier=None, rotate=False, fo
     audit = _near_done_audit(L, g, cfg)
     if lh is not None:
         pass                                    # the human's review ran above
+    elif experiment and (g["stall"] >= int(cfg["k_stall"]) or g["idle"] >= int(cfg["k_idle"]) or audit):
+        # Experiment mode: a stall stops the run for the orchestrator (inconclusive, or a lead); no lighthouse.
+        if audit:
+            g["audited"] = dict(g.get("audited", {}) or {})
+            for nid in audit:
+                g["audited"][nid] = L.node(nid)["near_done_claims"]
+        return finish("allow", "stalled", report=stall_report(L, g, audit))
     elif (g["stall"] >= int(cfg["k_stall"]) or g["idle"] >= int(cfg["k_idle"]) or audit) and \
             lighthouse is not None and g["lighthouse_calls"] < int(cfg["max_lighthouse_calls"]) and \
             cfg["_deadline"] - time.monotonic() < LIGHTHOUSE_MIN_TIME:

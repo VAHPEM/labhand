@@ -450,6 +450,10 @@ def session_start(run, inp):
             "propose_done, claim_near_done, ask, mark_waiting, vm_check, propose_problem.",
             "", _tree_for_start(L),
         ]
+        if L.config().get("experiment_mode"):
+            from .gate import budget_line
+            parts.insert(3, "Experiment mode: " + budget_line(L) + " A stall ends the run for the orchestrator; "
+                         "inconclusive is an allowed outcome, decided by the orchestrator.")
         if rotation is not None:
             parts[1:1] = [ROTATION_CONTEXT.format(tokens=rotation.get("context_tokens") or "?",
                                                   how="at its Stop" if rotation.get("how") == "stop"

@@ -77,7 +77,12 @@ USAGE_LIMIT_MAX_WAIT_S = 6 * 3600.0
 WAIT_CHUNK_S = 300.0
 
 GATE_FINAL = {"no_open_problems", "awaiting_human", "hard_budget", "soft_budget", "lighthouse_dry",
-              "lighthouse_exhausted", "possible_refusal", "integrity"}
+              "lighthouse_exhausted", "possible_refusal", "integrity", "stalled", "budget_exhausted"}
+# The CLI stopped a session at its --max-budget-usd. Not transient (a retry would stop at once again), not
+# fatal: a clean session end; in experiment mode the next loop top ends the run on the budget.
+# Measured 2026-11-30 (CLI print mode, --max-budget-usd 0.01): subtype error_max_budget_usd, is_error true,
+# result null (no text at all), exit code 1. Matched on the subtype alone.
+MAX_BUDGET_SUBTYPE = "error_max_budget_usd"
 
 # system/api_retry `error` categories -> our kinds
 _API_CATEGORY = {
@@ -120,6 +125,20 @@ class SessionResult:
     credential_expires_at: float = 0.0            # epoch seconds, 0 if Claude Code did not say
     context_tokens: int = 0       # the session's context at its latest assistant message (see context_tokens())
     context_ceiling: bool = False  # the runner ended it at CONTEXT_CEILING_FACTOR x max_session_context_tokens
+    tokens: int = 0               # the result line's usage: input + output + cache creation + cache read tokens
+
+
+def result_tokens(usage):
+    """All four usage fields of a result line (input, output, cache creation, cache read). 0 if none."""
+    if not isinstance(usage, dict):
+        return 0
+    n = 0
+    for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        try:
+            n += max(0, int(usage.get(k) or 0))
+        except (TypeError, ValueError):
+            pass
+    return n
 
 
 def context_tokens(usage):
@@ -287,6 +306,8 @@ def classify_end(result, retry_errors, exit_code, stderr_tail="", timed_out=Fals
         return ""
     if result is not None and result.get("subtype") == "error_max_turns":
         return "max_turns"
+    if result is not None and result.get("subtype") == MAX_BUDGET_SUBTYPE:
+        return "max_budget"
     if result is None and exit_code in (143, -15, 130, -2):
         return "terminated"
     stated = _result_api_kind(result) if result is not None else ""
@@ -334,6 +355,7 @@ class CliRunner:
         self.max_budget_usd, self.timeout_s, self.extra_args = max_budget_usd, timeout_s, list(extra_args)
         self.proc = None
         self.counter = 0
+        self.found = None        # the running (or last) session's stream state, for partial_result()
         self.context_limit = 0   # max_session_context_tokens; the watch sets it before each session (0 = off)
 
     def command(self, prompt, resume=None):
@@ -361,7 +383,7 @@ class CliRunner:
         else:  # an unsupervised (baseline) session must not inherit a run from our environment
             env.pop("BEACON_RUN", None)
             env.pop("BEACON_WATCHDOG", None)
-        found = _new_found()
+        found = self.found = _new_found()
 
         def reader(stream, log):
             seen = 0
@@ -397,6 +419,13 @@ class CliRunner:
             stderr_tail = ""
         return _session_result(found, code, stderr_tail, timed_out, gate_ended, self.end_grace_s,
                                context_ceiling=ceiling)
+
+    def partial_result(self):
+        """What the current (or last) session's stream showed so far, as a SessionResult (a session cut off by
+        stopping the watch: its result line, if written, carries the cost and usage); None before any run."""
+        if self.found is None:
+            return None
+        return _session_result(self.found, -1)
 
     def _wait(self, found):
         """Wait for the session; -> (timed_out, gate_ended, context_ceiling). Stops it on timeout_s (if set),
@@ -544,7 +573,8 @@ def _session_result(found, code, stderr_tail="", timed_out=False, gate_ended=Fal
         num_turns=int((res or {}).get("num_turns") or 0), text=str(text)[-2000:],
         reset_at=reset_at, reset_text=reset_text, api_retries=len(found["retries"]),
         notices=found["notices"][:20], credential_expires_at=_epoch(found["expires"]),
-        context_tokens=int(found["context_tokens"]), context_ceiling=bool(context_ceiling))
+        context_tokens=int(found["context_tokens"]), context_ceiling=bool(context_ceiling),
+        tokens=result_tokens((res or {}).get("usage")))
 
 
 def read_session_log(path, exit_code=0, now=None):
@@ -605,6 +635,8 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
     warned = {}
     costs, resume = {}, None
     rotations, rotated = 0, False
+    base_budget = getattr(runner, "max_budget_usd", None)   # --session-budget-usd, kept across sessions
+    capped_by_budget = False   # experiment mode: the last session stopped at the run's remaining budget_usd
 
     def jlog(obj):
         obj = dict(obj, ts=clock())
@@ -674,6 +706,7 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
     if not os.environ.get("ANTHROPIC_API_KEY"):
         log("[beacon watch] note: no ANTHROPIC_API_KEY in the environment; the worker uses the Claude Code "
             "login, i.e. your subscription limits.")
+    in_session = None  # experiment mode: the session running now, whose spend is not recorded yet
     try:
         shield.install()  # from here every SIGINT / SIGTERM goes to the shield; see _EndShield
         while True:
@@ -682,6 +715,18 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                 return end("integrity", why)
             if not L.open_problems():
                 return end("no_open_problems")
+            cfg = L.config()
+            experiment = bool(cfg.get("experiment_mode"))
+            if experiment:
+                b = L.budget_state()
+                why_b = b["exhausted"] or ("budget_usd" if capped_by_budget else "")
+                if why_b:
+                    sp, bu = b["spent"], b["budget"]
+                    detail = (f"spent {sp['sessions']} session(s), ${sp['usd']:.2f}, {sp['tokens']} tokens; budget "
+                              f"{bu['budget_sessions']} session(s), ${float(bu['budget_usd']):.2f}, "
+                              f"{bu['budget_tokens']} tokens")
+                    settled = L.settle_inconclusive(why_b, detail, actor="watchdog")
+                    return end(why_b, f"{detail}; set inconclusive: {', '.join(settled) or 'none'}")
             if sessions - limited_total >= max_sessions:
                 return end("max_sessions")
             if max_hours and clock() - started > max_hours * 3600:
@@ -690,6 +735,15 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                 return end("max_cost", f"estimated ${sum(costs.values()):.2f}")
             seq0 = L.last_seq()
             sessions += 1
+            cap = base_budget
+            if experiment and cfg.get("budget_usd"):
+                left = round(float(cfg["budget_usd"]) - b["spent"]["usd"], 6)
+                cap = left if not base_budget else min(float(base_budget), left)
+            if cap != getattr(runner, "max_budget_usd", None):
+                try:
+                    runner.max_budget_usd = cap
+                except AttributeError:
+                    pass
             limit = int(L.config().get("max_session_context_tokens") or 0)
             try:
                 runner.context_limit = limit
@@ -697,10 +751,20 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                 pass
             log(f"[beacon watch] session {sessions}" + (f" (resuming {resume})" if resume else
                                                         " (fresh, after a rotation)" if rotated else " (fresh)"))
+            in_session = {"n": sessions, "res": None} if experiment else None
             res = runner.run(RESUME_PROMPT if resume else ROTATED_PROMPT if rotated else FRESH_PROMPT, resume=resume)
+            if in_session is not None:
+                in_session["res"] = res
             rotated = False
             if res.session_id:  # a resumed session reports the conversation's running total
                 costs[res.session_id] = max(costs.get(res.session_id, 0.0), res.cost_usd)
+            capped_by_budget = False
+            if experiment:
+                capped_by_budget = (res.error_kind == "max_budget" and cap is not None and cap != base_budget)
+                if L.verify_integrity()[0]:
+                    L.record_spend(res.session_id, sessions, res.cost_usd, getattr(res, "tokens", 0) or 0,
+                                   res.error_kind == "rate_limit")
+                in_session = None
             gate = _last_gate(L, seq0)
             jlog({"event": "session", "n": sessions, "resume": resume, "result": asdict(res), "gate": gate})
             if res.error_kind != "rate_limit":
@@ -784,6 +848,12 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
                 resume = res.session_id if (res.error_kind in RESUMABLE and res.session_id) else None
                 continue
             transient = 0
+            if res.error_kind == "max_budget":
+                # The CLI stopped the session at --max-budget-usd: a clean end (no retry, no backoff). Its Stop hook
+                # may not have run, so it does not count as a session without the gate.
+                log("[beacon watch] the session stopped at its --max-budget-usd")
+                resume = None
+                continue
             # A clean end that the gate never allowed: the Stop hook is not running.
             no_gate = no_gate + 1 if gate is None else 0
             if no_gate >= 2:
@@ -794,9 +864,40 @@ def watch(run, runner, *, max_sessions=20, max_hours=None, max_cost_usd=None, ma
         # The end sequence starts here: the runner's stop (up to a minute: SIGINT, SIGTERM, then SIGKILL of
         # the session tree) is part of it. The shield's handler switched to deferring before it raised, so a
         # second signal from here on (even in this line, before end() is entered) is deferred too.
-        return end("interrupted", before=getattr(runner, "stop", None))
+        stop = getattr(runner, "stop", None)
+        if in_session is None:
+            return end("interrupted", before=stop)
+
+        def stop_and_spend():  # experiment mode: the cut-off session still counts toward the budgets
+            if stop:
+                stop()
+            _record_interrupted_spend(L, runner, in_session, log)
+
+        return end("interrupted", before=stop_and_spend)
     finally:
         shield.uninstall()
+
+
+def _record_interrupted_spend(L, runner, in_session, log):
+    """Experiment mode: a session cut off by stopping the watch (SIGINT from `ccbridge stop`, a restart) still
+    counts toward the run's budgets. Its spend is what its stream showed (the result line's cost and usage if it
+    was written, else 0); the session itself always counts, so budgets do not leak across watch restarts."""
+    res = in_session.get("res")
+    if res is None:
+        partial = getattr(runner, "partial_result", None)
+        try:
+            res = partial() if partial else None
+        except Exception:  # noqa: BLE001 - the session still counts
+            res = None
+    sid = getattr(res, "session_id", "") or ""
+    cost = float(getattr(res, "cost_usd", 0.0) or 0.0)
+    tokens = int(getattr(res, "tokens", 0) or 0)
+    limited = getattr(res, "error_kind", "") == "rate_limit"
+    try:
+        if L.verify_integrity()[0]:
+            L.record_spend(sid, in_session["n"], cost, tokens, limited)
+    except Exception as e:  # noqa: BLE001 - the run still ends
+        log(f"[beacon watch] could not record the interrupted session's spend: {e}")
 
 
 def _stamp(epoch):

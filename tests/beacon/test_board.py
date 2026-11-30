@@ -256,3 +256,16 @@ def test_human_flags_are_the_humans(make_run):
     with pytest.raises(LedgerError):
         L.set_human_flag("something_else", True)
     assert L.take_human_flag("lighthouse_request") is None
+
+
+def test_inconclusive_status_passes_through(make_run):
+    """beacon/EXPERIMENT.md: a problem's status reaches graph.json as is; the experiment key only in experiment
+    mode."""
+    L = make_run()
+    L.set_status("P1", "inconclusive", reason="the evidence cannot settle it", actor="orchestrator")
+    data = board.board_data(L)
+    p1 = [n for n in data["nodes"] if n["id"] == "P1"][0]
+    assert p1["status"] == "inconclusive" and p1["reason"] == "the evidence cannot settle it"
+    assert "experiment" not in data
+    E = make_run(experiment_mode=True, budget_sessions=2)
+    assert board.board_data(E)["experiment"]["budget"]["budget_sessions"] == 2

@@ -30,7 +30,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .ledger import CLOSED, LedgerError, _norm_title
+from .ledger import CLOSED, SETTLED_PROBLEM, LedgerError, _norm_title
 
 API_URL = os.environ.get("BEACON_API_URL", "https://api.anthropic.com/v1/messages")
 API_VERSION = "2023-06-01"
@@ -296,14 +296,14 @@ def apply_reply(L, obj):
                 break
             parent = L.node(parent["parent"])
         problem = L.problem_of(parent["id"])
-        if problem["status"] in ("done", "abandoned"):
+        if problem["status"] in SETTLED_PROBLEM:
             # Measured 2026-11-13: the human asked for a review of P5 after it was done; all four checks Opus
             # proposed were dropped ("P5 is done") and the stop was let through, so nobody saw them. A done
             # problem's checks go to its follow-up problem (the worker does them; it closes once they are); an
             # abandoned one's wait there for the human, who dropped it.
             try:
-                pid = L.followup_problem(problem["id"], optional=problem["status"] == "abandoned",
-                                         wait=problem["status"] == "abandoned", actor="lighthouse")
+                pid = L.followup_problem(problem["id"], optional=problem["status"] != "done",
+                                         wait=problem["status"] != "done", actor="lighthouse")
             except LedgerError as e:
                 rejected.append((s["title"], f"{problem['id']} is {problem['status']}: {e}"))
                 continue

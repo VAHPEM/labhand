@@ -11,7 +11,26 @@ _STATUS_STYLE = {
     "done": "fill:#eaf3de,stroke:#3b6d11", "dead_end": "fill:#fcebeb,stroke:#a32d2d",
     "blocked": "fill:#faeeda,stroke:#854f0b", "superseded": "fill:#f1efe8,stroke:#b4b2a9",
     "abandoned": "fill:#f1efe8,stroke:#b4b2a9", "pending_verification": "fill:#eeedfe,stroke:#534ab7",
+    "inconclusive": "fill:#fff4d6,stroke:#b7791f",
 }
+
+
+def inconclusive_actors(L):
+    """{problem id: actor} of the latest change that set each problem inconclusive (status / budget_settle)."""
+    who = {}
+    for e in L.events():
+        if e["type"] not in ("status", "budget_settle"):
+            continue
+        try:
+            p = json.loads(e["payload"])
+        except ValueError:
+            continue
+        if e["type"] == "status" and p.get("to") == "inconclusive":
+            who[p.get("id")] = e["actor"]
+        elif e["type"] == "budget_settle":
+            for pid in p.get("problems") or []:
+                who[pid] = e["actor"]
+    return who
 
 
 def render_report(L, decision=None, integrity=None):
@@ -26,8 +45,24 @@ def render_report(L, decision=None, integrity=None):
         lines.append("")
     lines.append(f"Ledger integrity: {'OK' if ok else 'FAILED'} — {why}")
     done = sum(p["status"] == "done" for p in probs)
-    lines += [f"Problems: {done}/{len(probs)} done. Gate: {g['stops']} stops, {g['forced']} forced "
+    inc = [p for p in probs if p["status"] == "inconclusive"]
+    lines += [f"Problems: {done}/{len(probs)} done" + (f", {len(inc)} inconclusive" if inc else "")
+              + f". Gate: {g['stops']} stops, {g['forced']} forced "
               f"continuations, {g['lighthouse_calls']} lighthouse calls. Watch {L.rotation_line()}.", ""]
+
+    if L.config().get("experiment_mode"):
+        b = L.budget_state()
+        bu, sp = b["budget"], b["spent"]
+        lines += ["## Budget",
+                  f"- budget: {bu['budget_sessions']} session(s), ${float(bu['budget_usd']):.2f}, "
+                  f"{bu['budget_tokens']} tokens (0 = none)",
+                  f"- spent: {sp['sessions']} session(s), ${sp['usd']:.2f}, {sp['tokens']} tokens",
+                  f"- exhausted: {b['exhausted'] or 'no'}", ""]
+        if inc:
+            who = inconclusive_actors(L)
+            lines.append("## Inconclusive")
+            lines += [f"- {p['id']} {p['title']} — by {who.get(p['id'], '?')}: {p['reason']}" for p in inc]
+            lines.append("")
 
     near = L.near_done_nodes()
     if near:

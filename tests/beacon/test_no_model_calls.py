@@ -31,3 +31,34 @@ def test_the_decider_makes_no_call_by_default(make_run):
               options=["read it statically", "trace it with Frida"])
     res = decider.decide(L, s, "static or dynamic first?", r["created"], transport=transport, key="sk-test-not-used")
     assert not called and res["status"] == "budget"
+
+
+# Experiment mode (beacon/EXPERIMENT.md): no model call either, with every budget 0, and none at a stall even with
+# every model budget > 0 (a stall stops the run for the orchestrator; follow-up lists are not read).
+def _trap_model_calls(monkeypatch):
+    import urllib.request
+
+    from beacon import lighthouse
+    called = []
+
+    def trap(*a, **k):
+        called.append(1)
+        raise AssertionError("a model call was made")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-used")
+    monkeypatch.setattr(lighthouse, "http_transport", trap)
+    monkeypatch.setattr(urllib.request, "urlopen", trap)
+    return called
+
+
+@pytest.mark.parametrize("budgets", [0, 5])
+def test_experiment_mode_makes_no_model_call_at_a_stall(make_run, monkeypatch, budgets):
+    from beacon import hooks
+    called = _trap_model_calls(monkeypatch)
+    L = make_run(experiment_mode=True, k_stall=2, k_idle=2, **{k: budgets for k in BUDGETS})
+    L.start(L.add_node("P1", "a running approach"))
+    text = "Still missing:\n- not tested on the second dataset\n- not enough evidence for X\n"
+    texts = [text + "Measured round one.", text + "Which dataset is the reference one?"]   # the stall stop asks
+    outs = [hooks.stop(L.dir, {"session_id": "s1", "last_assistant_message": t}) for t in texts]
+    assert outs[0]["decision"] == "block"
+    assert "stalled" in outs[1].get("systemMessage", "") and outs[1].get("decision") != "block"
+    assert not called

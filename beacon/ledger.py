@@ -42,7 +42,13 @@ GENESIS = "0" * 64
 
 KINDS = ("problem", "solution", "approach")
 PROBLEM_STATUSES = ("todo", "in_progress", "pending_verification", "done",
-                    "blocked", "abandoned", "proposed")
+                    "blocked", "abandoned", "proposed", "inconclusive")
+# "inconclusive": an experiment's verdict that the evidence could not settle the problem within its budget
+# (beacon/EXPERIMENT.md). Set by the orchestrator / human, or by beacon when a run budget is spent; never the worker.
+SETTLED_PROBLEM = ("done", "abandoned", "inconclusive")   # a problem that takes no new work
+INCONCLUSIVE_FROM = ("todo", "in_progress", "blocked", "pending_verification")
+BUDGET_SETTLES = ("todo", "in_progress", "blocked")       # what a spent budget settles (pending / proposed wait)
+EXPERIMENT_KEYS = ("experiment_mode", "budget_sessions", "budget_usd", "budget_tokens")
 # "proposed": a problem the worker found and added (propose_problem). It is not open -- the gate
 # does not push on it -- until the human accepts it (the checklist is the human's scope).
 PROBLEM_APPROVAL = ("human", "auto")
@@ -143,6 +149,11 @@ DEFAULT_CONFIG = {
     "followup_autoverify": True,  # a follow-up problem closes once every item is closed with evidence
     "worker_capabilities": "",   # what the worker can reach ("" = the default lab description)
     "stop_budget_seconds": 270,  # every model call of one stop together (Claude Code kills the Stop hook at 300 s)
+    # Experiment mode (beacon/EXPERIMENT.md): hard run budgets, `inconclusive`, no never-give-up pressure.
+    "experiment_mode": False,
+    "budget_sessions": 0,        # max non-rate-limited sessions for the run, across watch restarts (0 = none)
+    "budget_usd": 0,             # max total_cost_usd summed over the run's sessions (0 = none)
+    "budget_tokens": 0,          # max result-usage tokens of sessions that report no cost (0 = none)
 }
 
 FOLLOWUP_POLICIES = ("work", "propose", "off")
@@ -178,6 +189,21 @@ def _check_context_tokens(value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise LedgerError("max_session_context_tokens must be an integer >= 0 (0 disables rotation), "
                           f"not {value!r}")
+
+
+def _check_experiment(cfg):
+    """The experiment-mode keys of a config dict (only those present are checked)."""
+    if "experiment_mode" in cfg and not isinstance(cfg["experiment_mode"], bool):
+        raise LedgerError(f"experiment_mode must be true or false, not {cfg['experiment_mode']!r}")
+    for key in ("budget_sessions", "budget_tokens"):
+        if key in cfg:
+            v = cfg[key]
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise LedgerError(f"{key} must be an integer >= 0 (0 = no budget), not {v!r}")
+    if "budget_usd" in cfg:
+        v = cfg["budget_usd"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < 0 or v == float("inf"):
+            raise LedgerError(f"budget_usd must be a number >= 0 (0 = no budget), not {v!r}")
 
 
 def _now():
@@ -359,6 +385,7 @@ class Ledger:
         if cfg.get("verify_visibility") not in VERIFY_VISIBILITY:
             raise LedgerError(f"verify_visibility must be one of {VERIFY_VISIBILITY}")
         _check_context_tokens(cfg.get("max_session_context_tokens"))
+        _check_experiment(cfg)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         db = cls._connect(path)
         db.executescript(_SCHEMA)
@@ -664,7 +691,7 @@ class Ledger:
                 raise LedgerError(_closed_problem_msg(parent, par["status"], actor))
             raise LedgerError(f"{parent} is {par['status']}; add the node under its parent instead")
         problem = self.problem_of(parent)
-        if problem["status"] in ("done", "abandoned"):
+        if problem["status"] in SETTLED_PROBLEM:
             raise LedgerError(_closed_problem_msg(problem["id"], problem["status"], actor))
         source = source or actor
         letter = "S" if kind == "solution" else "A"
@@ -719,7 +746,7 @@ class Ledger:
             raise LedgerError("kind must be output, file, flag_candidate or note")
         basis = content if content not in (None, "") else (summary + "\x00" + (ref or ""))
         chash = hashlib.sha256(str(basis).encode("utf-8", "replace")).hexdigest()
-        if n["status"] in ("done", "abandoned") and n["kind"] == "problem":
+        if n["status"] in SETTLED_PROBLEM and n["kind"] == "problem":
             raise LedgerError(f"problem {node_id} is {n['status']}: attach the output to a node of an open problem, "
                               "or propose_problem for work that is its own")
 
@@ -827,12 +854,21 @@ class Ledger:
                                      "superseded_by=<the node that replaced it>)" if n["status"] == "done" else ""))
             if n["kind"] == "problem" and status not in ("blocked",):
                 raise LedgerError("a problem becomes done only through propose_done + verification; "
-                                  "the worker may only mark it blocked")
+                                  "the worker may only mark it blocked"
+                                  + ("; say why in a note; the orchestrator decides inconclusive"
+                                     if status == "inconclusive" else ""))
             if status in ("abandoned", "todo", "pending_verification"):
                 raise LedgerError(f"the worker cannot set {status!r}")
             if status == "in_progress":
                 return self.start(node_id, actor)
-        if status in ("dead_end", "blocked", "superseded", "abandoned") and len(reason) < MIN_REASON:
+        if status == "inconclusive":
+            if actor not in HUMAN_ACTORS + ("watchdog", "gate"):
+                raise LedgerError("only the orchestrator / human (or beacon at a spent budget) sets a problem "
+                                  "inconclusive; say why in a note; the orchestrator decides inconclusive")
+            allowed = INCONCLUSIVE_FROM if actor in HUMAN_ACTORS else BUDGET_SETTLES
+            if n["status"] not in allowed:
+                raise LedgerError(f"{node_id} is {n['status']}; inconclusive is set from " + ", ".join(allowed))
+        if status in ("dead_end", "blocked", "superseded", "abandoned", "inconclusive") and len(reason) < MIN_REASON:
             raise LedgerError(f"{status} needs a reason (at least {MIN_REASON} characters)")
         if status == "dead_end" and len(assumption) < MIN_REASON:
             raise LedgerError("dead_end needs the assumption it rests on "
@@ -844,7 +880,21 @@ class Ledger:
                 raise LedgerError("superseded_by must be another node of the same problem (the one that replaced it)")
         if status == "done" and n["kind"] != "problem":
             self._require_evidence(node_id, evidence_ids)
-        counts_as_progress = status in ("done", "dead_end", "superseded") and not relabel
+        counts_as_progress = status in ("done", "dead_end", "superseded", "inconclusive") and not relabel
+        if status == "inconclusive":
+            def apply_inconclusive(cur, seq):
+                # Re-read inside the write transaction: another process (the watchdog's budget settle, a verdict)
+                # may have settled the problem since the check above; never overwrite done / abandoned.
+                now = cur.execute("SELECT status FROM nodes WHERE id=?", (node_id,)).fetchone()[0]
+                if now not in allowed:
+                    raise LedgerError(f"{node_id} is {now}; inconclusive is set from " + ", ".join(allowed))
+                out = self._inconclusive(cur, seq, node_id, reason)
+                if actor in HUMAN_ACTORS:
+                    self._bump(cur, "progress")
+                return {"id": node_id, "from": n["status"], "to": status, "reason": reason,
+                        "closed": out["closed"], "dropped": out["dropped"]}
+
+            return self._mutate(actor, "status", apply_inconclusive)
 
         def apply(cur, seq):
             if status in CLOSED:
@@ -866,7 +916,7 @@ class Ledger:
         p = self.node(problem_id)
         if p["kind"] != "problem":
             raise LedgerError("propose_done takes a problem id (P<n>)")
-        if p["status"] in ("done", "abandoned"):
+        if p["status"] in SETTLED_PROBLEM:
             raise LedgerError(f"{problem_id} is already {p['status']}")
         if p["status"] == "proposed" or self.blocked_proposal(problem_id):
             raise LedgerError(f"{problem_id} is a proposed problem waiting for the human to accept it")
@@ -885,6 +935,11 @@ class Ledger:
                                   f"end with its assumption); still open: {', '.join(left)}")
 
         def mark_pending(cur, seq):
+            # Re-read inside the write transaction: another process (the orchestrator's inconclusive, the
+            # watchdog's budget settle) may have settled the problem since the check above; never reopen it.
+            now = cur.execute("SELECT status FROM nodes WHERE id=?", (problem_id,)).fetchone()[0]
+            if now in SETTLED_PROBLEM or now == "proposed":
+                raise LedgerError(f"{problem_id} is already {now}")
             cur.execute("UPDATE nodes SET status='pending_verification', candidate=?, reason=?,"
                         " updated_seq=? WHERE id=?",
                         (_clip(candidate, 4096), _clip(summary), seq, problem_id))
@@ -913,6 +968,10 @@ class Ledger:
             raise LedgerError(f"{problem_id} is {p['status']}, not pending_verification")
 
         def apply(cur, seq):
+            # Re-read inside the write transaction: a concurrent inconclusive / abandon must not be overwritten.
+            now = cur.execute("SELECT status FROM nodes WHERE id=?", (problem_id,)).fetchone()[0]
+            if now != "pending_verification":
+                raise LedgerError(f"{problem_id} is {now}, not pending_verification")
             return self._settle(cur, seq, problem_id, accept, note)
 
         return self._mutate(actor, "verify", apply)
@@ -934,6 +993,81 @@ class Ledger:
         # A refuted candidate is information too: it rules something out.
         self._bump(cur, "progress")
         return {"id": problem_id, "accepted": bool(accept), "note": note, "closed": closed, "dropped": dropped}
+
+    def _inconclusive(self, cur, seq, problem_id, reason):
+        """Set one problem inconclusive inside a transaction: its open / blocked descendants become abandoned and
+        its open questions obsolete (like _settle on accept)."""
+        cur.execute("UPDATE nodes SET status='inconclusive', reason=?, blocked_by_question=NULL, updated_seq=?"
+                    " WHERE id=?", (_clip(reason), seq, problem_id))
+        closed = []
+        for nid in self.subtree_ids(problem_id)[1:]:
+            row = cur.execute("SELECT status FROM nodes WHERE id=?", (nid,)).fetchone()
+            if row[0] in OPEN or row[0] == "blocked":
+                cur.execute("UPDATE nodes SET status='abandoned', reason=?, blocked_by_question=NULL,"
+                            " updated_seq=? WHERE id=?", (_clip(f"{problem_id} inconclusive: {reason}"), seq, nid))
+                closed.append(nid)
+        dropped = self._drop_questions(cur, problem_id, f"{problem_id} is inconclusive")
+        return {"closed": closed, "dropped": dropped}
+
+    def settle_inconclusive(self, why, detail="", actor="watchdog"):
+        """A run budget is spent: every todo / in_progress / blocked problem becomes inconclusive in one event
+        (budget_settle). pending_verification and proposed problems wait for the orchestrator. -> ids settled."""
+        if actor not in HUMAN_ACTORS + ("watchdog", "gate"):
+            raise LedgerError("only beacon or the orchestrator settles a run's budget")
+        state = self.budget_state()
+        reason = f"budget spent ({why}): {detail}" if detail else f"budget spent ({why})"
+
+        def apply(cur, seq):
+            rows = cur.execute("SELECT id, status FROM nodes WHERE kind='problem' ORDER BY ordinal").fetchall()
+            settled, closed, dropped = [], [], []
+            for pid, status in rows:
+                if status not in BUDGET_SETTLES or self.blocked_proposal(pid):
+                    continue
+                out = self._inconclusive(cur, seq, pid, reason)
+                settled.append(pid)
+                closed += out["closed"]
+                dropped += out["dropped"]
+            return {"why": why, "detail": _clip(detail, 1200), "spent": state["spent"], "budget": state["budget"],
+                    "problems": settled, "closed": closed, "dropped": dropped}
+
+        return self._mutate(actor, "budget_settle", apply)["problems"]
+
+    def record_spend(self, session, n, cost_usd, tokens, limited, actor="watchdog"):
+        """One watched session's spend (experiment mode): audit event `spend`, read back by spent()."""
+        payload = {"session": str(session or ""), "n": int(n), "cost_usd": float(cost_usd or 0.0),
+                   "tokens": int(tokens or 0), "limited": bool(limited)}
+        return self._mutate(actor, "spend", lambda cur, seq: payload)
+
+    def spent(self):
+        """{"sessions", "usd", "tokens"} over the run's spend events (across watch restarts). Resumed sessions report
+        running totals, so cost / tokens take the max per session id. Tokens count only sessions with no cost."""
+        sessions, cost, toks = 0, {}, {}
+        for i, e in enumerate(self.events(etype="spend")):
+            p = json.loads(e["payload"])
+            if not p.get("limited"):
+                sessions += 1
+            sid = p.get("session") or f"#{i}"
+            cost[sid] = max(cost.get(sid, 0.0), float(p.get("cost_usd") or 0.0))
+            toks[sid] = max(toks.get(sid, 0), int(p.get("tokens") or 0))
+        usd = sum(cost.values())
+        tokens = sum(t for sid, t in toks.items() if not cost.get(sid))
+        return {"sessions": sessions, "usd": round(usd, 6), "tokens": tokens}
+
+    def budget_state(self):
+        """{"budget", "spent", "exhausted"}: exhausted names the first nonzero budget reached ("" when none, and
+        always "" outside experiment mode)."""
+        cfg = self.config()
+        budget = {k: cfg.get(k, 0) for k in ("budget_sessions", "budget_usd", "budget_tokens")}
+        spent = self.spent()
+        exhausted = ""
+        if cfg.get("experiment_mode"):
+            if budget["budget_sessions"] and spent["sessions"] >= budget["budget_sessions"]:
+                exhausted = "budget_sessions"
+            elif budget["budget_usd"] and spent["usd"] >= budget["budget_usd"]:
+                exhausted = "budget_usd"
+            elif budget["budget_tokens"] and spent["tokens"] >= budget["budget_tokens"]:
+                exhausted = "budget_tokens"
+        return {"budget": budget, "spent": spent, "exhausted": exhausted}
 
     def force_verify(self, problem_id, note, actor="human"):
         """The human declares a problem done without (or against) its verify command -- the way past a wrong
@@ -967,7 +1101,7 @@ class Ledger:
         cmd = (cmd or "").strip()
         if not cmd:
             raise LedgerError("the new verify command is empty")
-        if p["status"] in ("done", "abandoned"):
+        if p["status"] in SETTLED_PROBLEM:
             raise LedgerError(f"{problem_id} is {p['status']}; reopen it first")
 
         def apply(cur, seq):
@@ -1364,6 +1498,8 @@ class Ledger:
             raise LedgerError(f"verify_visibility must be one of {VERIFY_VISIBILITY}")
         if key == "max_session_context_tokens":
             _check_context_tokens(value)
+        if key in EXPERIMENT_KEYS:
+            _check_experiment({key: value})
 
         def apply(cur, seq):
             cfg = self._meta_read(cur, "config", {}) or {}

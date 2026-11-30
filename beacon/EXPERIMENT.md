@@ -1,4 +1,4 @@
-# beacon experiment mode (design)
+# beacon experiment mode (design, implemented)
 
 Design for section 7 of the Eureka product contract: an opt-in **experiment mode** per beacon run, with hard
 run budgets, a new terminal problem status `inconclusive`, and the "never give up" pressure switched off. The
@@ -6,7 +6,11 @@ default (Factory) mode stays exactly as today. No new model calls: every change 
 watchdog logic (beacon's model budgets stay 0 in ccbridge runs; the orchestrator plays lighthouse / decider /
 verifier).
 
-Line references are to the tree this design was written against (branch point `789f47f`).
+**Status: implemented** (tests: `tests/beacon/test_experiment.py`, plus `tests/beacon/test_board.py` and
+`tests/beacon/test_no_model_calls.py`; user-facing summary: "Experiment mode" in `beacon/README.md`).
+
+Line references under "Current behaviour" are to the tree this design was written against (branch point
+`789f47f`); from "Changes" on they point at the implemented code.
 
 ## Current behaviour
 
@@ -142,44 +146,51 @@ unless someone sets it (see "Default mode unchanged" below).
   watch's loop end already treat it as settled.
 - `set_status(..., "inconclusive", reason, actor)`:
   - only on a problem (`invalid status` for a node, as today);
-  - allowed actors: `HUMAN_ACTORS + ("watchdog", "gate")`; the worker stays refused by the existing rule at
-    `beacon/ledger.py:828` (its message gains: "say why in a note; the orchestrator decides inconclusive");
+  - allowed actors: `HUMAN_ACTORS + ("watchdog", "gate")`; the worker stays refused by the existing rule in
+    `set_status` (`beacon/ledger.py:839`) (its message gains: "say why in a note; the orchestrator decides inconclusive");
   - from `todo`, `in_progress`, `blocked`, `pending_verification` (the last only for human actors: they may
     judge a candidate not enough); refused from `done`, `abandoned`, `proposed`, `inconclusive`;
-  - reason required (`MIN_REASON`), added to the tuple at `beacon/ledger.py:835`;
+  - reason required (`MIN_REASON`), added to the reason-required tuple in `set_status`;
   - inside the same transaction, like `_settle` on accept: every open / blocked descendant becomes `abandoned`
     with reason `"<P> inconclusive: <reason>"`, and `_drop_questions(cur, pid, ...)` marks its open questions
     obsolete; the event payload adds `closed` and `dropped` lists;
-  - counts as progress (`counts_as_progress` gains `inconclusive`), so a stall counter does not fire on the
+  - counts as progress (`counts_as_progress` gains `inconclusive`, `beacon/ledger.py:883`), so a stall counter does not fire on the
     stop right after the orchestrator decided.
-- New `Ledger.settle_inconclusive(why, detail, actor)`: one `_mutate` event `budget_settle` that sets every
+- New `Ledger.settle_inconclusive(why, detail, actor)` (`beacon/ledger.py:1012`): one `_mutate` event `budget_settle` that sets every
   problem in `("todo", "in_progress", "blocked")` to `inconclusive` (same descendant / question handling),
   payload `{"why": "budget_sessions"|"budget_usd"|"budget_tokens", "detail", "spent", "budget", "problems":
   [...]}`. `pending_verification` and `proposed` are left as they are (they wait on the orchestrator, see Risks).
   Returns the list of problems it settled.
 - `reopen()` works from `inconclusive` unchanged (orchestrator only).
+- Races between processes: `set_status(inconclusive)`, `propose_done` (`mark_pending`) and `verify` each re-read
+  the problem's status inside their write transaction, so a concurrent verdict is never overwritten: an
+  inconclusive problem is not reopened by a late `propose_done` and not reset by a late `verify` (review
+  round 2, F01).
 
 ### 2. Persisted spend (`beacon/ledger.py`, `beacon/watchdog.py`)
 
-- `SessionResult` gains `tokens: int` (`beacon/watchdog.py:107`): from the `result` line's `usage`,
+- `SessionResult` gains `tokens: int` (`beacon/watchdog.py:128`): from the `result` line's `usage`,
   `input_tokens + output_tokens + cache_creation_input_tokens + cache_read_input_tokens`; `_session_result`
-  fills it (`beacon/watchdog.py:523`).
-- New `Ledger.record_spend(session, n, cost_usd, tokens, limited, actor="watchdog")`: event `spend` (audit only,
-  in the hash chain) after every session in `watch()` (next to `beacon/watchdog.py:703`), only when
+  fills it (`beacon/watchdog.py:577`) through `result_tokens` (`beacon/watchdog.py:131`).
+- New `Ledger.record_spend(session, n, cost_usd, tokens, limited, actor="watchdog")` (`beacon/ledger.py:1035`): event `spend` (audit only,
+  in the hash chain) after every session in `watch()` (`beacon/watchdog.py:765`), only when
   `experiment_mode` is on (default runs write no new event).
-- New `Ledger.spent()` -> `{"sessions": int, "usd": float, "tokens": int}`: from the `spend` events; sessions =
+- New `Ledger.spent()` (`beacon/ledger.py:1041`) -> `{"sessions": int, "usd": float, "tokens": int}`: from the `spend` events; sessions =
   count of events with `limited` false; usd / tokens = sum over session ids of the max per id (resumed sessions
-  report running totals, as at `beacon/watchdog.py:703`). Because it lives in the ledger, a restarted
-  `beacon watch` (ccbridge restarts after a lead) keeps counting.
-- New `Ledger.budget_state()` -> `{"budget": {...}, "spent": {...}, "exhausted": "" | "budget_sessions" |
+  report running totals). Because it lives in the ledger, a restarted
+  `beacon watch` (ccbridge restarts after a lead) keeps counting. A session cut off by stopping the watch
+  (the `KeyboardInterrupt` path of `watch()`, after the runner's stop and before `watch_end`) is recorded too,
+  from the returned result or `CliRunner.partial_result()` (the stream so far), else with cost 0: it always
+  counts as a session (review round 2, F02).
+- New `Ledger.budget_state()` (`beacon/ledger.py:1056`) -> `{"budget": {...}, "spent": {...}, "exhausted": "" | "budget_sessions" |
   "budget_usd" | "budget_tokens"}`. Exhausted when a nonzero budget is reached: `spent.sessions >=
   budget_sessions`, `spent.usd >= budget_usd`, or (only for sessions whose cost was 0 / absent)
   `spent.tokens >= budget_tokens`. Always `""` when `experiment_mode` is off.
 
 ### 3. Watchdog (`beacon/watchdog.py`, `watch()`)
 
-At the loop top, after the integrity and `not L.open_problems()` checks (`beacon/watchdog.py:683`) and before
-`max_sessions` (`beacon/watchdog.py:685`):
+At the loop top, after the integrity and `not L.open_problems()` checks and before
+`max_sessions` (`beacon/watchdog.py:720`-`731`):
 
 ```python
 if exp:
@@ -195,40 +206,45 @@ Also, in experiment mode only:
 
 - **Per-session cap**: before `runner.run`, `runner.max_budget_usd = min(--session-budget-usd or inf,
   budget_usd - spent.usd)` when `budget_usd > 0`, so Claude Code itself stops a session that would overrun the
-  money budget (`claude --max-budget-usd`, `beacon/watchdog.py:349`).
-- **classify_end** (`beacon/watchdog.py:280`): a `result` with `subtype == "error_max_budget_usd"` returns
+  money budget (`claude --max-budget-usd`, `beacon/watchdog.py:371`; the cap is set at `beacon/watchdog.py:744`).
+- **classify_end** (`beacon/watchdog.py:299`, the branch at `:309`): a `result` with `subtype == "error_max_budget_usd"` returns
   `"max_budget"` (new kind, not transient, not fatal); `watch()` treats it as a clean session end (no retry,
   no backoff) and the next loop top ends the run on the budget. This branch is harmless in default mode
   (only reachable with `--session-budget-usd`), where it replaces today's misclassification as `unfinished` /
   `crash`; see Risks.
-- `GATE_FINAL` gains `stalled` and `budget_exhausted`.
+- `GATE_FINAL` gains `stalled` and `budget_exhausted` (`beacon/watchdog.py:79`).
+- As built: a session that the CLI stopped at the run's remaining `budget_usd` (kind `max_budget`, cap below
+  `--session-budget-usd`) ends the run with `budget_usd` at the next loop top even if its reported cost is a
+  few cents under the remaining budget (the CLI said the budget was reached; no retry). The
+  `error_max_budget_usd` subtype is measured (see Risks 4) and matched alone; the result line carries no text
+  (`MAX_BUDGET_SUBTYPE`, `beacon/watchdog.py:85`).
 
 ### 4. Stop gate (`beacon/gate.py`, `on_stop`)
 
 In experiment mode only:
 
-1. **Budget at a stop.** Right after the possible-refusal check (`beacon/gate.py:444`): if
+1. **Budget at a stop.** Right after the possible-refusal check (`beacon/gate.py:484`-`496`): if
    `L.budget_state()["exhausted"]` and open problems remain, `L.settle_inconclusive(..., actor="gate")` and
    `finish("allow", "budget_exhausted", report=...)`. Under the watchdog this only fires when the ledger already
    says exhausted (e.g. an interactive resume of a spent run); the normal path is the watchdog's.
-2. **No follow-up pressure.** The follow-up block (`beacon/gate.py:453`) is skipped as if
+2. **No follow-up pressure.** The follow-up block (`beacon/gate.py:501`) is skipped as if
    `followup_policy == "off"`, so a final message listing what is not known yields no nodes and never triggers
-   `leftovers_unrecorded` (`beacon/gate.py:517`). "Not enough evidence for X" is a result here, not work.
-3. **Stall stops, no lighthouse.** The branch at `beacon/gate.py:597`-`630` becomes, before the `postponed`
-   branch:
+   `leftovers_unrecorded`. "Not enough evidence for X" is a result here, not work.
+3. **Stall stops, no lighthouse.** Before the `postponed` branch (`beacon/gate.py:658`; `exp_stalled` at `beacon/gate.py:598` also keeps the
+   question classifier from running at such a stop):
 
    ```python
    if exp and (g["stall"] >= k_stall or g["idle"] >= k_idle or audit):
        return finish("allow", "stalled", report=stall_report(L, g, audit))
    ```
 
-   No lighthouse call even if `max_lighthouse_calls > 0`; `stall_report` (new, pure function) names the
+   No lighthouse call even if `max_lighthouse_calls > 0`; `stall_report` (new, pure function, `beacon/gate.py:194`) names the
    counters, the last conclusion's seq, open nodes, the next node, any audited near-done nodes, and tells the
    orchestrator its two moves: `inconclusive` with a reason, or a lead within the locked plan (`add_node` /
-   `reopen` / `pick` as orchestrator, which already resets the counters at `beacon/gate.py:404`-`410`).
-   A watched run ends as `gate_stalled`. A **human-requested** lighthouse (`beacon/gate.py:473`) is kept: it is
+   `reopen` / `pick` as orchestrator, which already resets the counters).
+   A watched run ends as `gate_stalled`. A **human-requested** lighthouse (`beacon/gate.py:521`) is kept: it is
    an explicit request, not pressure, and its budget is 0 in ccbridge runs anyway.
-4. **No step-back pressure in the nudge.** `build_nudge` (`beacon/gate.py:186`-`194`) omits `STEP_BACK` in
+4. **No step-back pressure in the nudge.** `build_nudge` (`beacon/gate.py:212`, `STEP_BACK` at `:234`, `EXPERIMENT_LINE` at `:175`) omits `STEP_BACK` in
    experiment mode (the stall now ends the run instead) and adds one line: "Experiment mode: stay within the
    locked plan; if the evidence cannot settle a problem within the budget, say so with the evidence (the
    orchestrator may set it inconclusive)", plus the remaining budget from `budget_state()`.
@@ -238,13 +254,13 @@ rotation, the orchestrator-lead reset.
 
 ### 5. Session start, report, chat (`beacon/hooks.py`, `beacon/report.py`, `beacon/chat.py`)
 
-- `session_start` (`beacon/hooks.py:432`): in experiment mode, one more context part: "Experiment mode:
+- `session_start` (`beacon/hooks.py:432`, the line at `:455`): in experiment mode, one more context part: "Experiment mode:
   budget N sessions / X USD, spent ...; a stall ends the run for the orchestrator; inconclusive is an allowed
   outcome, decided by the orchestrator."
-- `report.py`: `_STATUS_STYLE["inconclusive"] = "fill:#fff4d6,stroke:#b7791f"` (`beacon/report.py:9`); the
-  summary line adds `, K inconclusive` only when K > 0 (`beacon/report.py:28`); in experiment mode a
+- `report.py`: `_STATUS_STYLE["inconclusive"] = "fill:#fff4d6,stroke:#b7791f"` (`beacon/report.py:14`); the
+  summary line adds `, K inconclusive` only when K > 0 (`beacon/report.py:49`); in experiment mode a
   `## Budget` section (budget, spent, exhausted) and a `## Inconclusive` list (problem, actor, reason).
-- `chat.py`: `beacon: inconclusive P<n> <why>` (human actor), next to `abandon` (`beacon/chat.py:231`); listed
+- `chat.py`: `beacon: inconclusive P<n> <why>` (human actor), next to `abandon` (`beacon/chat.py:238`); listed
   in `beacon: help`.
 
 ### Default mode provably unchanged
@@ -261,8 +277,8 @@ rotation, the orchestrator-lead reset.
 
 ## Config keys
 
-Added to `DEFAULT_CONFIG` (`beacon/ledger.py:78`); old ledgers get the defaults through `Ledger.config()`
-(`beacon/ledger.py:474`, `dict(DEFAULT_CONFIG)` updated with the stored config), so no migration.
+Added to `DEFAULT_CONFIG` (`beacon/ledger.py:84`); old ledgers get the defaults through `Ledger.config()`
+(`beacon/ledger.py:501`, `dict(DEFAULT_CONFIG)` updated with the stored config), so no migration.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -271,7 +287,7 @@ Added to `DEFAULT_CONFIG` (`beacon/ledger.py:78`); old ledgers get the defaults 
 | `budget_usd` | number >= 0 | `0` (none) | max USD-equivalent (`total_cost_usd` summed) |
 | `budget_tokens` | int >= 0 | `0` (none) | fallback when a session's cost is absent / 0: max tokens (result `usage`, all four fields) |
 
-Validation: new `_check_experiment(cfg)` beside `_check_context_tokens` (`beacon/ledger.py:177`), called in
+Validation: new `_check_experiment(cfg)` beside `_check_context_tokens` (`beacon/ledger.py:194`), called in
 `Ledger.create` and `set_config`: `experiment_mode` must be a bool; budgets non-negative numbers, not bool
 (`budget_sessions` / `budget_tokens` int); otherwise `LedgerError`. Budgets are read only when
 `experiment_mode` is true; `beacon init` prints a warning if a budget is set without it. `--max-sessions` and
@@ -298,7 +314,7 @@ run creation; beacon does not know about REQs.
   limited}`), `budget_settle` (actor `watchdog` or `gate`; `{why, detail, spent, budget, problems}`).
   `status` events to `inconclusive` carry the actor in the event row (`human`, `orchestrator`, `watchdog`,
   `gate`) and `{id, from, to: "inconclusive", reason, closed, dropped}`.
-- **Board decision list**: `DECISION_EVENTS` (`beacon/board.py:86`) gains `budget_settle`; `_verdict_why`
+- **Board decision list**: `DECISION_EVENTS` (`beacon/board.py:88`) gains `budget_settle`; `_verdict_why`
   renders it as verdict `inconclusive (budget)`, why = `why: detail`, node = null (one row), and the per-problem
   `status` changes are visible on the nodes. Actor `watchdog` / `gate` shows as `beacon` (existing mapping).
 - **graph.json**: node `status` already passes through raw, so `"status": "inconclusive"` appears with no code
@@ -389,6 +405,13 @@ nudge), `beacon/project.py`, `beacon/tools.py` / `beacon/mcp_server.py` (the wor
 4. **`error_max_budget_usd` exact subtype.** Not measured in this repo. Recommended: the implementer measures
    it once with `claude -p --max-budget-usd 0.01` and pins it in a fixture; until then also match the result
    text ("budget"). Its handling is new in default mode too, but only changes a case today misread as a crash.
+   As built: measured on 2026-11-30 outside a beacon run (a run refuses to start the CLI from a worker's shell):
+   `claude -p --max-budget-usd 0.01 --output-format stream-json --verbose "say ok"` ends with a result line
+   `subtype=error_max_budget_usd`, `is_error=true`, `result=null` (no text at all), `total_cost_usd=0.1468554`,
+   `num_turns=1`, exit code 1. `classify_end` matches the subtype alone; the values are pinned in the fixture
+   `MAX_BUDGET_RESULT` in `tests/beacon/test_experiment.py`. The per-session cap overshoots by up to one turn
+   (0.15 USD spent on a 0.01 cap): the CLI checks the cap between turns, so `budget_usd` is a soft ceiling,
+   exceeded by at most one turn's cost of the last session.
 5. **Tokens definition.** Recommended: all four `usage` fields of the `result` line (conservative: cache reads
    count toward usage limits), max per session id like cost. If ccbridge prefers billed-equivalent tokens it can
    set `budget_usd` instead; Claude Code reports `total_cost_usd` even on a subscription.

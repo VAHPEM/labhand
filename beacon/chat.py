@@ -45,6 +45,7 @@ Decide (recorded as yours, then passed on to Claude so it carries on):
   beacon: add P1 <idea>       add your own hypothesis/approach under a node
   beacon: reopen P1.A2 [note] reopen a closed node
   beacon: abandon P2 <why>    drop a problem or a node (you decide it is not worth it)
+  beacon: inconclusive P2 <why>  settle a problem as not decidable on the evidence (experiment verdict)
   beacon: pick P1.A3          choose which approach goes next (overrides Claude's order)
   beacon: accept P4           accept a problem Claude proposed (it becomes part of the run)
   beacon: reject P4 <why>     turn a proposed problem down
@@ -234,6 +235,13 @@ def act(L, words, rest):
         why = rest.split(None, 2)[2]
         L.set_status(words[1], "abandoned", reason=why, actor="human")
         return (f"{words[1]} abandoned.", f"The human abandoned {words[1]}: {why}. Do not work on it.", False)
+    if cmd == "inconclusive":
+        if len(words) < 3:
+            raise LedgerError("usage: beacon: inconclusive P<n> <why>")
+        why = rest.split(None, 2)[2]
+        L.set_status(words[1], "inconclusive", reason=why, actor="human")
+        return (f"{words[1]} inconclusive.", f"The human set {words[1]} inconclusive: {why}. Do not work on it.",
+                False)
     if cmd == "lighthouse":
         note = rest.split(None, 1)[1] if len(words) > 1 else ""
         L.set_human_flag("lighthouse_request", {"note": note[:1000]})

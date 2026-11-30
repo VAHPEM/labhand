@@ -488,6 +488,58 @@ measured 2026-11-16). The watchdog treats that as a pause:
 - Ctrl-C or a SIGTERM during the wait ends the run as `interrupted`, with the report written; a second
   signal while it ends is deferred (a third forces exit 130), see "No time or cost limit by default" above.
 
+## Experiment mode
+
+An opt-in mode per run for research / experiment tasks: hard run budgets, a problem may end
+`inconclusive` (not enough evidence), and the "never give up" pressure is off. It makes no model call.
+Design and line references: `beacon/EXPERIMENT.md`.
+
+```bash
+python3 -m beacon init RUN checklist.md --set experiment_mode=true \
+    --set budget_sessions=4 --set budget_usd=12.5 --set budget_tokens=0
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `experiment_mode` | bool | `false` | turns the mode on |
+| `budget_sessions` | int >= 0 | `0` (none) | max non-rate-limited sessions, across `beacon watch` restarts |
+| `budget_usd` | number >= 0 | `0` (none) | max `total_cost_usd`, summed (max per session id) |
+| `budget_tokens` | int >= 0 | `0` (none) | fallback when a session reports no cost: max tokens (all four `usage` fields) |
+
+Invalid values (`experiment_mode="yes"`, a negative or boolean budget) are refused by `init` and `set_config`;
+`init` warns when a budget is set without `experiment_mode=true` (budgets are read only in the mode).
+`--max-sessions` / `--max-cost-usd` of `beacon watch` keep working; the stricter limit wins.
+
+What changes (only with `experiment_mode=true`):
+- **Status `inconclusive`** (problems only): set by a human (`beacon: inconclusive P<n> <why>`) or the
+  orchestrator with a reason, or by beacon at a budget. Never by the worker: it says why in a note and the
+  orchestrator decides. Open descendants become `abandoned`, open questions obsolete; `beacon: reopen P<n>` reopens the problem (its abandoned nodes stay abandoned).
+  The status itself exists in default mode too, but nothing sets it there unless someone asks.
+- **Persisted spend**: the watchdog writes a `spend` event per session (in the hash chain), so a restarted
+  `beacon watch` keeps counting. A session cut off by stopping the watch (SIGINT / SIGTERM: `ccbridge stop`, a
+  restart) counts too: its spend is what its stream showed (the result line's cost if written, else 0).
+- **Settled stays settled**: `propose_done` and `verify` re-check the status inside their write transaction, so
+  a concurrent `inconclusive` (the orchestrator's, the budget settle) is never overwritten; they are refused.
+- **Budget end**: at the next session boundary after a budget is reached, the run ends (`why: budget_sessions`
+  / `budget_usd` / `budget_tokens`) and every `todo` / `in_progress` / `blocked` problem becomes
+  `inconclusive` in one `budget_settle` event. `pending_verification` and `proposed` problems wait for you.
+  Each session gets `--max-budget-usd` = the remaining `budget_usd`, so one session cannot overrun the money
+  budget; tokens are checked only between sessions. The Stop gate settles the same way (`budget_exhausted`)
+  if a session stops on a spent ledger.
+- **A stall stops the run** (`allow stalled`, a watched run ends `gate_stalled`) with a report for the
+  orchestrator, instead of calling the lighthouse; a lighthouse you ask for (`beacon: lighthouse`) still runs.
+- **No follow-up / step-back pressure**: a final message listing unknowns creates no nodes and is never
+  blocked as `leftovers_unrecorded`; the nudge drops the step-back text and adds an experiment line with the
+  remaining budget. Session start says the budget and that `inconclusive` is an allowed outcome.
+- **Rendering**: graph.json nodes carry `"status": "inconclusive"` with the reason, plus a top-level
+  `"experiment": {"budget", "spent", "exhausted"}`; the board's decision list shows `budget_settle` as
+  `inconclusive (budget)`; `REPORT.md` gains `## Budget` and `## Inconclusive`.
+
+What does not change: integrity checks, plan mode, pause, the refusal stop, waiting on a human, the soft / hard
+budgets of forced continuations, context rotation, the worker's tools and rules. In default mode (key absent
+or `false`) the decisions, gate state, events and graph.json are as before (`test_default_mode_unchanged`);
+the only visible difference is `, K inconclusive` in `REPORT.md` when someone set a problem inconclusive.
+
 ## Design notes and limits (read these)
 
 - **Session isolation.** Only sessions launched with `BEACON_RUN` are gated; hooks
