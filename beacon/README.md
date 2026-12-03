@@ -815,7 +815,9 @@ short form.
 
 - Read the map first; open files by the line ranges you need (`rg -n`, then read that range), never whole large
   files.
-- Run targeted tests (`pytest -k <keyword>` / one file) while iterating; the whole suite once at the end.
+- Run only the tests related to your change: `pytest -k <keyword>`, the touched test files, the tests the task
+  names. Never run the full suite: whoever supervises the run (the orchestrator, or the human) runs it once
+  before merging.
 - Keep tool output small: `-q`, `| tail -n 20`; write big output to a file and read only the part you need.
 - Do not paste long outputs, diffs or files back into messages or evidence; summarise and point to the path.
 - Subagents start cold and cost a full context each: only for wide read-only fan-out, never for small lookups.

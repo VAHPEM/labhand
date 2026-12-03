@@ -98,8 +98,9 @@ research workspace: read its CLAUDE.md and STATUS.md first (the library itself m
 ## Token rules
 
 - Read this map first; find with `rg -n`, then open only that line range, never whole large files.
-- Iterate with targeted tests (`pytest -q -k <keyword>` or one file); run the whole suite once at
-  the end: `~/venvs/lab/bin/python -m pytest -q -p no:cacheprovider tests` (~2.5 min).
+- Run only the tests related to your change (`pytest -q -k <keyword>`, the touched test files, the
+  tests the task names); never the full suite: whoever supervises the run (the orchestrator, or the
+  human) runs it once before merging: `~/venvs/lab/bin/python -m pytest -q -p no:cacheprovider tests`.
 - Keep tool output small: `-q`, `| tail -n 20`; write big output to a file, read only the part needed.
 - Do not paste long outputs, diffs or files into messages or evidence: summarise, point to the path.
 - Subagents start cold and cost a full context each: only for wide read-only fan-out.

@@ -37,7 +37,7 @@ RULE_KEYWORDS = {
                "real malware sample", "Never end a turn on a question"),
     "no leftover list": ("still missing", "Follow-ups of P1"),
     "stuck": ("Stuck", "weakest assumption", "decoy"),
-    "tokens": ("Tokens", "line range", "rg -n", "targeted tests", "full suite once", "-q", "tail -n 20",
+    "tokens": ("Tokens", "line range", "rg -n", "only related tests", "never the full suite", "-q", "tail -n 20",
                "never paste long output", "summarise + path", "subagents", "read-only fan-out",
                "1/3 of the context window", "checkpoint", "continues fresh from the ledger"),
     "limits": ("safety rules apply in full", "out-of-scope", ".claude/agents", "Write/Edit/Bash",
@@ -58,6 +58,16 @@ def test_worker_rules_keep_every_rule_keyword():
     text = _flat(_read("beacon", "WORKER.md"))
     missing = [f"{rule}: {kw}" for rule, kws in RULE_KEYWORDS.items() for kw in kws if kw not in text]
     assert not missing, missing
+
+
+def test_worker_rules_say_never_full_suite():
+    text = _flat(_read("beacon", "WORKER.md"))
+    assert "only related tests (`-k`, touched/task-named), never the full suite" in text
+    assert "(supervisor: once, pre-merge)" in text
+    assert "full suite once at the end" not in text
+    readme = _flat(_read("beacon", "README.md"))
+    assert "Never run the full suite" in readme and "runs it once before merging" in readme
+    assert not re.search(r"(whole|full) suite once at the end", readme)
 
 
 def test_worker_rules_long_form_and_rotation_documented_in_readme():
