@@ -148,3 +148,25 @@ def test_ledger_view_delivers_answers_given_while_the_session_runs(make_run):
     assert "Answers to your questions" in out and "Which port should the server use?" in out and "-> 8742" in out
     assert "Answers to your questions" not in tools.ledger_view(run=run)      # delivered once
     assert all(q["delivered"] for q in L.questions("answered"))
+
+
+def test_ledger_view_compact_root_hides_evidence(make_run):
+    L = make_run()
+    a = L.add_node("P1", "read the config loader", kind="approach")
+    L.start(a)
+    L.attach_evidence(a, "SECRETSUMMARY loader output", content="abc")
+    out = tools.ledger_view(run=L.dir)
+    assert "P1 [" in out and f"{a} [in_progress]" in out and "read the config loader" in out
+    assert "evidence #" not in out and "SECRETSUMMARY" not in out
+    assert out.count("evidence: ledger_view(node_id=") == 1
+    assert "Next node by the ledger's ordering" in out
+
+
+def test_ledger_view_node_shows_evidence(make_run):
+    L = make_run()
+    a = L.add_node("P1", "read the config loader", kind="approach")
+    L.start(a)
+    L.attach_evidence(a, "SECRETSUMMARY loader output", content="abc")
+    out = tools.ledger_view(node_id="P1", run=L.dir)
+    assert "evidence #1: SECRETSUMMARY loader output" in out
+    assert "evidence: ledger_view(node_id=" not in out

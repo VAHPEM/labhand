@@ -32,8 +32,9 @@ def _write(title, idempotent=False):
 @mcp.tool(annotations=ToolAnnotations(title="View ledger", readOnlyHint=True, destructiveHint=False,
                                       idempotentHint=True, openWorldHint=False))
 def ledger_view(node_id: str = "") -> str:
-    """Show the run's ledger (problems -> solutions -> approaches, status, reasons, assumptions,
-    recent evidence) or one node's subtree, plus the next node by the ledger's ordering."""
+    """Show the run's ledger (problems -> solutions -> approaches, status, reasons, assumptions; evidence
+    lines are hidden to stay short), plus the next node by the ledger's ordering. With node_id: that node's
+    subtree including its recent evidence (up to 3 items per node)."""
     return tools.ledger_view(node_id or None)
 
 

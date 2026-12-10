@@ -45,8 +45,8 @@ def _tool(fn):
 
 @_tool
 def ledger_view(L, node_id=None):
-    """The ledger as a tree (or one node's subtree), with recent evidence, and the answers to questions
-    this session has not seen yet."""
+    """The ledger as a tree (ids, statuses, titles; no evidence lines) or one node's subtree with its recent
+    evidence, and the answers to questions this session has not seen yet."""
     head = f"Run: {L.title()}\n"
     nxt = L.next_node()
     tail = f"\n\nNext node by the ledger's ordering: {nxt['id']} \"{nxt['title']}\"" if nxt else ""
@@ -59,7 +59,11 @@ def ledger_view(L, node_id=None):
                  "acting for them):\n" + "\n".join(f"#{q['id']} ({q['kind']}): {q['question']}\n  -> {q['answer']}"
                                                   for q in answered))
         L.mark_delivered([q["id"] for q in answered], actor="worker")
-    return head + L.render_tree(root=node_id or None, max_evidence=3) + tail
+    if node_id:
+        return head + L.render_tree(root=node_id, max_evidence=3) + tail
+    # Compact by default (token audit 2026-12-10: the full view was the biggest tool result); evidence on request.
+    hint = '\n(Evidence hidden; one node\'s evidence: ledger_view(node_id="P1") shows that node\'s subtree.)'
+    return head + L.render_tree(root=None, evidence=False) + hint + tail
 
 
 @_tool
