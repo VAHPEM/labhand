@@ -122,6 +122,22 @@ virt-manager). It must stay outside git; the scripts refuse a directory inside a
 
 `linux_capa` needs the rules by a relative path (labhand quotes a `~`): `extra="-r ../capa-rules"`.
 
+## 6. Connect it to Claude Code
+
+With `pip install -e ".[mcp]"` done in the Python environment (README, "MCP server"):
+
+```bash
+claude mcp add --scope user labhand -e LABHAND_ENV=<checkout>/.env -- <python env>/bin/labhand-mcp
+claude mcp get labhand      # must say Connected
+```
+
+A Claude Code session started before this does not have the tools; start a new one. With `--scope user` every
+session on this machine lists them, so do not register labhand on a machine without a lab.
+
+Unattended, a client that cannot ask a person is refused after the first machine output under the default policy
+of a gateway such as Mast, while Mast's mode for a repository's own tests lets those tests run. Put the machines
+back from outside (`utm.vm_stop(host)`, then `utm.vm_snapshot("restore", host, "clean")`).
+
 ## Measured (2026-12-25; Ubuntu 26.04; Kali 2026.4, Windows 11 build 26300)
 
 | | Kali | Windows 11 |

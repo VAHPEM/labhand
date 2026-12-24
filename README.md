@@ -160,6 +160,17 @@ labhand-mcp                      # = python -m labhand.mcp_server; reads .env + 
 
 Each tool above is published as an MCP tool; screenshots come back as image content.
 
+Connect it to Claude Code (check and caveats: [docs/LAB-SETUP.md](docs/LAB-SETUP.md), step 6,
+"Connect it to Claude Code"):
+
+```bash
+claude mcp add --scope user labhand -e LABHAND_ENV=<checkout>/.env -- <python env>/bin/labhand-mcp
+```
+
+Unattended, a client that cannot ask a person is refused after the first machine output under the default policy
+of a gateway such as Mast, while Mast's mode for a repository's own tests lets those tests run. Put the machines
+back from outside (`utm.vm_stop(host)`, then `utm.vm_snapshot("restore", host, "clean")`).
+
 Every tool carries the four MCP behaviour hints (`readOnlyHint`, `destructiveHint`,
 `idempotentHint`, `openWorldHint`) so a client can auto-approve the observers and
 ask before the actors:
