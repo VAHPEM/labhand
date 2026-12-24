@@ -46,9 +46,13 @@ def kill_self(sig, times=1):
 
 @pytest.fixture
 def handlers():
-    before = {s: signal.getsignal(s) for s in SIGNALS}
-    yield before
-    for s, h in before.items():
+    """Python's own handlers, whatever the suite was started with (a shell's background job inherits SIGINT
+    ignored, and watch() then keeps ignoring it); what was found is restored."""
+    found = {s: signal.getsignal(s) for s in SIGNALS}
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    yield {s: signal.getsignal(s) for s in SIGNALS}
+    for s, h in found.items():
         signal.signal(s, h)
 
 
