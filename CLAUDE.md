@@ -14,7 +14,7 @@ Every function runs something on a VM and returns the **raw** output as a `VMRes
 
 Reads `.env` + `.ssh_keys/` next to the package (override: `LABHAND_ENV`, `LABHAND_SSH_KEY`).
 - **Hosts** = named inventory (`labhand/hosts.py`, example `.env.example`): `LABHAND_HOSTS=kali,windows`,
-  per host `<NAME>_HOST`, `_USER`, `_OS` (`linux`|`windows`), optional `_PYTHON`, `_UTM_VM`,
+  per host `<NAME>_HOST`, `_USER`, `_OS` (`linux`|`windows`), optional `_PYTHON`, `_UTM_VM` or `_LIBVIRT_VM`,
   `<NAME>_GHIDRA_HEADLESS`, `_PYTHON_ARM64`. Old `KALI_*` / `WIN_*` keys still work.
 - **Workdir** `LABHAND_WORKDIR` (default `samples`, under the SSH user's home): every tool starts
   there; spills, jobs, uploads land there. **Scratch prefix** `LABHAND_SCRATCH_PREFIX` (default
@@ -45,8 +45,8 @@ on OS, never name; an unknown host is `ok=False` listing the known ones, before 
   it over Ghidra GUI), `linux_capa`, `linux_yara`, `linux_vol`.
 - **Linux GUI as text (AT-SPI)** `labhand/linux_ui.py`: `linux_ui_start/tree/click/type/screenshot/stop`;
   `docs/LINUX-UI.md`. On an unknown app call `linux_ui_tree(summary=True)` first.
-- **UTM power** `labhand/utm.py` (`utmctl` on the Mac): `vm_status`, `vm_start`, `vm_stop`,
-  `vm_revert`, `vm_snapshot`; `docs/UTM.md`.
+- **VM power** `labhand/utm.py` (`utmctl` on the Mac; `virsh` for a libvirt host): `vm_status`,
+  `vm_start`, `vm_stop`, `vm_revert`, `vm_snapshot`; `docs/UTM.md`, `docs/LIBVIRT.md`.
 - **Jobs** `labhand/jobs.py`: `job_start`, `job_poll`.
 - **Mac host**: Cua Driver behind the `labhand-mac` MCP server (`mcp__labhand-mac__<tool>`), not
   labhand code; load only the step's tool schemas; `docs/MAC-HOST.md`, skill `mac-host`.
@@ -84,13 +84,13 @@ untrusted) and `io.mast/consequential` (true for `vm_start/stop/revert/snapshot`
 
 `labhand/`: `hosts.py`, `remote.py` (SSH/SFTP pool), `shell.py`, `windows.py` (facade over
 `windows_desktop.py`, `windows_ui.py`, `windows_frida.py`, `_windows_common.py`: patch
-`labhand._windows_common.<name>` in tests), `linux.py`, `linux_ui.py`, `jobs.py`, `utm.py`,
+`labhand._windows_common.<name>` in tests), `linux.py`, `linux_ui.py`, `jobs.py`, `utm.py`, `_libvirt.py`,
 `images.py`, `output.py` (spill / scratch names), `safety.py`, `_result.py` (`VMResult`,
 `set_matcher`), `config.py`, `mcp_server.py`.
 `skills/<name>/SKILL.md` is the single source (`binary-analysis`, `vuln-research`, `mac-host`);
 `python skills/sync.py` copies to `.claude/skills/` (committed; never edit the copies;
 `tests/test_skills.py` fails on drift).
-`docs/`: `TOOLS.md`, `LINUX-UI.md`, `UTM.md`, `DESIGN.md`, `MAC-HOST.md`, `LAB-ISOLATION.md`,
+`docs/`: `TOOLS.md`, `LINUX-UI.md`, `UTM.md`, `LIBVIRT.md`, `DESIGN.md`, `MAC-HOST.md`, `LAB-ISOLATION.md`,
 `LAB-FINGERPRINTS.md` (what a sample can see of the lab). `scripts/install_cua_driver.py`.
 `tests/`: VM-free pytest. License Apache-2.0. The research study lives in the git-ignored
 research workspace: read its CLAUDE.md and STATUS.md first (the library itself makes no model calls).

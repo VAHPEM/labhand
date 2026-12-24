@@ -2,7 +2,7 @@
 
 Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` keeps one line per
 group. `tests/test_claude_md.py` fails when an MCP tool the server publishes is missing here.
-Linux GUI as text (AT-SPI): `docs/LINUX-UI.md`. UTM power: `docs/UTM.md`. Mac host: `docs/MAC-HOST.md`.
+Linux GUI as text (AT-SPI): `docs/LINUX-UI.md`. UTM power: `docs/UTM.md`; libvirt: `docs/LIBVIRT.md`. Mac host: `docs/MAC-HOST.md`.
 
 ## Common rules
 
@@ -56,7 +56,7 @@ connection. Every `win_*` / `linux_*` call below also takes `host=None`.
 `linux_ui_start`, `linux_ui_tree`, `linux_ui_click`, `linux_ui_type`, `linux_ui_screenshot`, `linux_ui_stop`: full table, switches, blind spots and limits in `docs/LINUX-UI.md`.
 
 ### UTM power & disposable sessions — `labhand.utm`
-`vm_status`, `vm_start`, `vm_stop`, `vm_revert`, `vm_snapshot`: full table and the clean-stop notes in `docs/UTM.md`.
+`vm_status`, `vm_start`, `vm_stop`, `vm_revert`, `vm_snapshot`: full table and the clean-stop notes in `docs/UTM.md`. A host with `<NAME>_LIBVIRT_VM` runs in libvirt: the same calls through `virsh`, `docs/LIBVIRT.md`.
 
 ### Background jobs — `labhand.jobs`
 | call | does |

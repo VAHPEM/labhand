@@ -5,7 +5,7 @@ The lab VMs are a free-action malware-analysis lab (decided 2026-11-14): turning
 Windows Defender, adding AV exclusions, changing the firewall, the registry, services,
 ACLs or accounts, running `cipher`, or opening a root shell are all legitimate analysis
 steps there, so none of them is filtered any more. The safety boundary is the lab's
-NETWORK ISOLATION, set by the human in UTM (docs/LAB-ISOLATION.md), not this filter.
+NETWORK ISOLATION, set by the human in UTM or libvirt (docs/LAB-ISOLATION.md), not this filter.
 
 What stays refused is exactly three things that destroy a VM's disk and are never
 needed for analysis (a revert to a snapshot recovers from them, but costs the run):

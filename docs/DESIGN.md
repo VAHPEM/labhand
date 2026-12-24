@@ -9,7 +9,7 @@ Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` keeps 
 
 - **Hosts are a named inventory** (`labhand/hosts.py`, example in `.env.example`):
   `LABHAND_HOSTS=kali,windows` and per host `<NAME>_HOST`, `<NAME>_USER`, `<NAME>_OS`
-  (`linux` | `windows`), optional `<NAME>_PYTHON`, `<NAME>_UTM_VM`, `<NAME>_GHIDRA_HEADLESS`
+  (`linux` | `windows`), optional `<NAME>_PYTHON`, `<NAME>_UTM_VM` or `<NAME>_LIBVIRT_VM`, `<NAME>_GHIDRA_HEADLESS`
   (absolute path of `analyzeHeadless` on a linux host; overrides the lookup of `linux_ghidra`),
   `<NAME>_PYTHON_ARM64` (a windows host: native ARM64 `python.exe` with frida, for
   `win_frida(python="arm64")`). Without
@@ -47,7 +47,7 @@ decorator of `labhand/mcp_server.py`, whose keywords `channel` and `consequentia
   capa / yara / volatility / Ghidra / gdb / Frida output, window and UI-tree text,
   screenshots, job tails, file and job names from a VM, SSH/SFTP error text); `"trusted"`
   only for labhand-computed status no VM text reaches: today `vm_status` alone (utmctl on
-  the Mac). When unsure: untrusted.
+  the Mac, virsh on a libvirt host). When unsure: untrusted.
 - `io.mast/consequential`: `true` for VM power / snapshot actions (`vm_start`, `vm_stop`,
   `vm_revert`, `vm_snapshot`) and for moving files across the lab boundary (`upload_file`,
   `download_file`); `false` for everything else (running and observing samples is the
@@ -106,7 +106,7 @@ The server registers as `labhand`. See `labhand/mcp_server.py`.
   configuration on the VMs (Defender, firewall, registry, services, ACLs, accounts,
   `cipher`, a root shell) may be changed freely. The `labhand.safety` filter refuses
   exactly three disk-wrecking commands: recursive delete of `/`, `mkfs` / `diskpart`,
-  `format X:`. What keeps a sample in the lab is the UTM network setup, documented in
+  `format X:`. What keeps a sample in the lab is the UTM / libvirt network setup, documented in
   `docs/LAB-ISOLATION.md` and applied by the human.
 
 ## Use it (for an AI)
@@ -154,7 +154,7 @@ working) over `windows_desktop.py` (`win_windows`, `win_screenshot`, `win_gui_ru
 (`win_ui_tree`, `win_ui_click`, `win_ui_type`, `win_key`, `win_ui_seq`), `windows_frida.py` (`win_frida`)
 and `_windows_common.py` (shared helpers: `_session1`, `_sync_to_windows`, screenshot snippet; the tool
 modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<name>`, not the facade;
-`tests/test_windows_split.py`), `linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `utm.py` (UTM power, disposable sessions), `images.py`, `output.py` (per-call spill files),
+`tests/test_windows_split.py`), `linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `utm.py` (VM power, disposable sessions; `_libvirt.py` = its `virsh` backend), `images.py`, `output.py` (per-call spill files),
 `safety.py`, `_result.py` (`VMResult`, `set_matcher`), `config.py`, `mcp_server.py`.
 
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,

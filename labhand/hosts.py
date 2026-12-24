@@ -9,6 +9,7 @@ Read from the environment (the `.env` labhand loads):
     KALI_OS=linux                           # linux | windows
     KALI_PYTHON=/home/vahpem/venv/bin/python3   # optional: interpreter for run_script / jobs
     KALI_UTM_VM=Kali Linux                  # optional: the UTM VM name (snapshots)
+    KALI_LIBVIRT_VM=kali                    # instead of _UTM_VM: the libvirt domain name
     KALI_GHIDRA_HEADLESS=/opt/g/support/analyzeHeadless  # optional, linux: for linux_ghidra (setting())
 
 <NAME> is the host name upper-cased, with `-` turned into `_` (`win-2` -> `WIN_2_HOST`).
@@ -52,6 +53,7 @@ class Host(NamedTuple):
     os: str            # "linux" | "windows"
     python: str        # interpreter for run_script / job scripts on this host
     utm_vm: str = ""   # UTM VM name, "" if not given
+    libvirt_vm: str = ""   # libvirt domain name, "" if not given; never together with utm_vm
 
     @property
     def is_windows(self):
@@ -92,6 +94,14 @@ def setting(name, key, env=None):
     return str(env.get(f"{prefix(name)}_{key}", "") or "").strip()
 
 
+def _one_backend(name, utm, libvirt):
+    """(utm, libvirt) as given; HostError when both are set."""
+    if utm and libvirt:
+        raise HostError(f"host {name!r} has both a UTM VM (..._UTM_VM={utm!r}) and a libvirt domain "
+                        f"(..._LIBVIRT_VM={libvirt!r}); set only one")
+    return utm, libvirt
+
+
 def load(env=None):
     """Build the inventory {name: Host} (insertion order = LABHAND_HOSTS order) from `env`."""
     env = os.environ if env is None else env
@@ -109,7 +119,8 @@ def load(env=None):
         if name in inv:
             raise HostError(f"LABHAND_HOSTS names {name!r} twice")
         p = prefix(name)
-        vals = {k: env.get(f"{p}_{k}", "").strip() for k in ("HOST", "USER", "OS", "PYTHON", "UTM_VM")}
+        vals = {k: env.get(f"{p}_{k}", "").strip() for k in ("HOST", "USER", "OS", "PYTHON", "UTM_VM",
+                                                        "LIBVIRT_VM")}
         missing = [f"{p}_{k}" for k in ("HOST", "USER", "OS") if not vals[k]]
         if missing:
             raise HostError(f"host {name!r} is listed in LABHAND_HOSTS but {', '.join(missing)} "
@@ -119,7 +130,7 @@ def load(env=None):
             raise HostError(f"{p}_OS={vals['OS']!r}: must be one of {', '.join(OSES)}")
         inv[name] = Host(name, vals["HOST"], vals["USER"], osname,
                          vals["PYTHON"] or ("python" if osname == "windows" else "python3"),
-                         vals["UTM_VM"])
+                         *_one_backend(name, vals["UTM_VM"], vals["LIBVIRT_VM"]))
     if not inv:
         raise HostError("LABHAND_HOSTS is set but names no host")
     return inv
@@ -130,11 +141,14 @@ def _legacy(env):
     if env.get("KALI_HOST", "").strip():
         inv["kali"] = Host("kali", env["KALI_HOST"].strip(), env.get("KALI_USER", "").strip(),
                            "linux", env.get("KALI_PYTHON", "").strip() or LEGACY_KALI_PYTHON,
-                           env.get("KALI_UTM_VM", "").strip())
+                           *_one_backend("kali", env.get("KALI_UTM_VM", "").strip(),
+                                         env.get("KALI_LIBVIRT_VM", "").strip()))
     if env.get("WIN_HOST", "").strip():
         inv["windows"] = Host("windows", env["WIN_HOST"].strip(), env.get("WIN_USER", "").strip(),
                               "windows", env.get("WIN_PYTHON_EXE", "").strip() or LEGACY_WIN_PYTHON,
-                              env.get("WIN_UTM_VM", "").strip())
+                              *_one_backend("windows", env.get("WIN_UTM_VM", "").strip(),
+                                            (env.get("WIN_LIBVIRT_VM") or env.get("WINDOWS_LIBVIRT_VM")
+                                             or "").strip()))
     return inv
 
 

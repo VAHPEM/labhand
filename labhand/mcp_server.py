@@ -43,8 +43,8 @@ Every tool also declares two `_meta` keys for a provenance-aware proxy such as M
                           Ghidra / gdb / Frida output, window and UI-tree text,
                           screenshots, job tails, file and job names from a VM, SSH /
                           SFTP error text). "trusted" only for labhand-computed status
-                          no VM text reaches: today `vm_status` alone (utmctl on this
-                          machine). When unsure: untrusted.
+                          no VM text reaches: today `vm_status` alone (utmctl or virsh
+                          on this machine). When unsure: untrusted.
 * io.mast/consequential - true for VM power / snapshot actions (vm_start, vm_stop,
                           vm_revert, vm_snapshot) and for moving files across the lab
                           boundary (upload_file, download_file); false for everything
@@ -469,18 +469,19 @@ def job_poll(name: str | None = None, tail: int = 40, grep: str | None = None,
     return _emit(jobs.job_poll(name=name, tail=tail, grep=grep, stop=stop, host=host))
 
 
-# --- UTM power / disposable sessions (runs utmctl on THIS machine, the UTM host) -----
+# --- UTM power / disposable sessions (runs utmctl or virsh on THIS machine, the VM host) -----
 @_tool(_observe("UTM state of a lab VM"),
        channel=TRUSTED, consequential=False)
 def vm_status(host: str | None = None):
-    """The UTM state (started / stopped / suspended) of a lab host's VM (<NAME>_UTM_VM)."""
+    """The state (started / stopped / suspended) of a lab host's VM in UTM (<NAME>_UTM_VM) or
+    libvirt (<NAME>_LIBVIRT_VM)."""
     return _emit(utm.vm_status(host))
 
 
 @_tool(_act("Start a lab VM", open_world=False),
        channel=UNTRUSTED, consequential=True)
 def vm_start(host: str | None = None, disposable: bool = False, timeout: int = 300):
-    """Start a lab host's VM in UTM and wait until SSH answers. disposable=true runs it as a
+    """Start a lab host's VM (UTM or libvirt) and wait until SSH answers. disposable=true runs it as a
     snapshot: every disk write of the session is discarded when it stops."""
     return _emit(utm.vm_start(host, disposable=disposable, timeout=timeout))
 
@@ -504,9 +505,9 @@ def vm_revert(host: str | None = None, timeout: int = 300):
 @_tool(_act("Snapshot a lab VM", open_world=False),
        channel=UNTRUSTED, consequential=True)
 def vm_snapshot(action: str, host: str | None = None, name: str | None = None):
-    """list / create / restore / delete UTM snapshots (utmctl >= UTM 5.0.6; QEMU VMs need
-    macOS 26). Refused with the reason where utmctl has no snapshot command. restore and
-    delete only act on snapshots labhand created."""
+    """list / create / restore / delete snapshots of a lab host's VM; restore and delete only act on
+    snapshots labhand created. libvirt: create and delete need the VM stopped. UTM: needs utmctl of
+    UTM >= 5.0.6 (QEMU VMs: macOS 26), refused with the reason where it has no snapshot command."""
     return _emit(utm.vm_snapshot(action, host=host, name=name))
 
 

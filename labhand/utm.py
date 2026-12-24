@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""labhand.utm — power control and disposable sessions for lab VMs that run in UTM.
+"""labhand.utm — power control and disposable sessions for lab VMs that run in UTM or libvirt.
+
+A host with <NAME>_LIBVIRT_VM runs in libvirt: the same functions, rules and results, with
+labhand._libvirt (`virsh`) doing the work; see docs/LIBVIRT.md. The rest of this text is
+about UTM, used for a host with <NAME>_UTM_VM.
 
 Runs `utmctl` LOCALLY on the Mac that hosts UTM (utmctl does not work from an SSH
 session). A host's UTM VM name comes from the inventory (<NAME>_UTM_VM, labhand.hosts).
@@ -39,7 +43,7 @@ import shutil
 import subprocess
 import time
 
-from . import _utm_launchd, hosts, remote
+from . import _libvirt, _utm_launchd, hosts, remote
 from .hosts import workdir as _wd, workdir_win as _wdw  # noqa: F401
 from ._result import VMResult, public_tool
 
@@ -110,19 +114,44 @@ def _utmctl(args, timeout=60):
 
 
 def _vm(host, tool, vm=None):
-    """(host name, UTM VM name, None) or (None, None, VMResult error)."""
+    """(host name, VM name, None) or (None, None, VMResult error). The name is a
+    _libvirt.Domain for a libvirt host and a plain str for a UTM one: that picks the backend."""
     h, err = hosts.check(host, tool)
     if err:
         return None, None, err
+    if h.libvirt_vm:
+        name = str(vm or h.libvirt_vm)
+        if name.isdigit():
+            return None, None, VMResult(False, f"{tool}: host {h.name!r}: virsh would read the libvirt domain name "
+                                               f"{name!r} as a domain id; rename the domain")
+        return h.name, _libvirt.Domain(name), None
     name = vm or h.utm_vm
     if not name:
         return None, None, VMResult(False, f"{tool}: host {h.name!r} has no UTM VM name; set "
                                            f"{hosts.prefix(h.name)}_UTM_VM in .env (the name "
-                                           "`utmctl list` shows)")
+                                           "`utmctl list` shows)"
+                                           + ("" if platform.system() == "Darwin" else
+                                              f", or {hosts.prefix(h.name)}_LIBVIRT_VM for a libvirt "
+                                              "domain (the name `virsh list --all` shows)"))
     return h.name, name, None
 
 
+def _is_libvirt(vm):
+    return isinstance(vm, _libvirt.Domain)
+
+
+def _status_cmd(vm):
+    return "virsh domstate" if _is_libvirt(vm) else "utmctl status"
+
+
+def _key(vm):
+    """`vm` in the session and snapshot files."""
+    return _libvirt.key(vm) if _is_libvirt(vm) else vm
+
+
 def _status(vm):
+    if _is_libvirt(vm):
+        return _libvirt.status(vm)
     rc, out = _utmctl(["status", vm], timeout=30)
     if rc != 0:
         return None, out
@@ -131,14 +160,15 @@ def _status(vm):
 
 @public_tool
 def vm_status(host=None, vm=None):
-    """The UTM state of a host's VM (utmctl status)."""
+    """The state of a host's VM (utmctl status / virsh domstate)."""
     name, vmn, err = _vm(host, "vm_status", vm)
     if err:
         return err
     st, out = _status(vmn)
     if st is None:
-        return VMResult(False, f"vm_status: utmctl status {vmn!r} failed: {out[:300]}")
-    return VMResult(True, f"{name} ({vmn}): {st}", detail=out, known=[f"UTM VM {vmn!r} is {st}"])
+        return VMResult(False, f"vm_status: {_status_cmd(vmn)} {vmn!r} failed: {out[:300]}")
+    kind = "libvirt domain" if _is_libvirt(vmn) else "UTM VM"
+    return VMResult(True, f"{name} ({vmn}): {st}", detail=out, known=[f"{kind} {vmn!r} is {st}"])
 
 
 def _job_logs(host):
@@ -256,13 +286,13 @@ def _boot_id(host):
 
 def _record_session(vm, kind, boot):
     data = _sessions()
-    data[vm] = {"kind": kind, "boot": boot}
+    data[_key(vm)] = {"kind": kind, "boot": boot}
     _save_sessions(data)
 
 
 def _forget_session(vm):
     data = _sessions()
-    if data.pop(vm, None) is not None:
+    if data.pop(_key(vm), None) is not None:
         _save_sessions(data)
 
 
@@ -270,7 +300,7 @@ def _session_kind(vm, host=None):
     """"disposable" / "normal" if labhand started the session RUNNING NOW (the guest's
     current boot id matches the one recorded at start), else None. A VM restarted from the
     UTM window, or by the guest itself, no longer matches: the record is stale."""
-    rec = _sessions().get(vm)
+    rec = _sessions().get(_key(vm))
     if not isinstance(rec, dict) or not rec.get("boot"):
         return None
     if host is not None and _boot_id(host) != rec["boot"]:
@@ -308,7 +338,7 @@ def _sync(host):
 @public_tool
 def vm_stop(host=None, how="request", timeout=180, vm=None, check_jobs=True):
     """Stop a host's VM. how="request": a clean shutdown - the guest is asked over SSH
-    (shutdown /s; systemctl poweroff), and UTM sends an ACPI power-button event; if the
+    (shutdown /s; systemctl poweroff), and UTM / libvirt sends an ACPI power-button event; if the
     guest does not go down in `timeout` s this fails (nothing is forced). how="force":
     power-off (a linux guest is `sync`ed first); "kill": kill the VM process. Refuses
     while a labhand background job is RUNNING on the host."""
@@ -319,7 +349,7 @@ def vm_stop(host=None, how="request", timeout=180, vm=None, check_jobs=True):
         return VMResult(False, "vm_stop: how must be request, force or kill")
     st, out = _status(vmn)
     if st is None:
-        return VMResult(False, f"vm_stop: utmctl status {vmn!r} failed: {out[:300]}")
+        return VMResult(False, f"vm_stop: {_status_cmd(vmn)} {vmn!r} failed: {out[:300]}")
     if st == "stopped":
         _forget_session(vmn)
         return VMResult(True, f"{name} ({vmn}) is already stopped", known=[f"{vmn} stopped"])
@@ -338,13 +368,17 @@ def vm_stop(host=None, how="request", timeout=180, vm=None, check_jobs=True):
     elif how == "force" and st == "started":
         _sync(name)
     remote._drop(name)
-    rc, out = _utmctl(["stop", vmn, f"--{how}"], timeout=60)
+    ctl = "virsh" if _is_libvirt(vmn) else "utmctl"
+    if _is_libvirt(vmn):
+        rc, out = _libvirt.stop(vmn, how)
+    else:
+        rc, out = _utmctl(["stop", vmn, f"--{how}"], timeout=60)
     if rc != 0 and how != "request":
-        return VMResult(False, f"vm_stop: utmctl stop {vmn!r} --{how} failed: {out[:300]}")
+        return VMResult(False, f"vm_stop: {ctl} stop {vmn!r} --{how} failed: {out[:300]}")
     ok, st = _wait_status(vmn, "stopped", timeout)
     if not ok:
         return VMResult(False, f"vm_stop: {vmn} still {st!r} {timeout}s after a clean shutdown "
-                               f"request (guest said: {guest[:200] or '-'}; utmctl: {out[:120] or 'ok'}). "
+                               f"request (guest said: {guest[:200] or '-'}; {ctl}: {out[:120] or 'ok'}). "
                                "The guest refused or ignored it - on a linux guest the SSH user "
                                "needs passwordless sudo/polkit for poweroff, and a desktop power "
                                "manager may swallow the ACPI button. Use how='force' to power off."
@@ -363,14 +397,20 @@ def vm_start(host=None, disposable=False, timeout=300, vm=None):
         return err
     st, out = _status(vmn)
     if st is None:
-        return VMResult(False, f"vm_start: utmctl status {vmn!r} failed: {out[:300]}")
+        return VMResult(False, f"vm_start: {_status_cmd(vmn)} {vmn!r} failed: {out[:300]}")
     if st == "started":
         return VMResult(False, f"vm_start: {vmn} is already started; vm_stop it first"
                                + (" (a disposable session must start from stopped)" if disposable else ""))
-    args = ["start", vmn] + (["--disposable"] if disposable else [])
-    rc, out = _utmctl(args, timeout=90)
-    if rc != 0:
-        return VMResult(False, f"vm_start: utmctl {' '.join(args)} failed: {out[:300]}")
+    if _is_libvirt(vmn):
+        rc, out = _libvirt.start(vmn, disposable)
+        if rc != 0:
+            return VMResult(False, f"vm_start: {vmn} did not start"
+                                   f"{' as a disposable session' if disposable else ''}: {out[:600]}")
+    else:
+        args = ["start", vmn] + (["--disposable"] if disposable else [])
+        rc, out = _utmctl(args, timeout=90)
+        if rc != 0:
+            return VMResult(False, f"vm_start: utmctl {' '.join(args)} failed: {out[:300]}")
     _forget_session(vmn)
     t0 = time.monotonic()
     up, why = _wait_ssh(name, timeout)
@@ -396,7 +436,10 @@ def vm_revert(host=None, timeout=300, vm=None):
         return err
     st, out = _status(vmn)
     if st is None:
-        return VMResult(False, f"vm_revert: utmctl status {vmn!r} failed: {out[:300]}")
+        return VMResult(False, f"vm_revert: {_status_cmd(vmn)} {vmn!r} failed: {out[:300]}")
+    why = _libvirt.pending(vmn) if _is_libvirt(vmn) else ""
+    if why:                                 # it could not start again: do not stop it either
+        return VMResult(False, f"vm_revert: {why}")
     if st != "stopped":
         # Power off only a disposable session labhand started in THIS boot of the guest.
         how = "force" if _session_kind(vmn, name) == "disposable" else "request"
@@ -433,9 +476,9 @@ def _registry():
 
 def _remember(vm, name, add):
     reg = _registry()
-    names = set(reg.get(vm, []))
+    names = set(reg.get(_key(vm), []))
     (names.add if add else names.discard)(name)
-    reg[vm] = sorted(names)
+    reg[_key(vm)] = sorted(names)
     os.makedirs(os.path.dirname(_REGISTRY), exist_ok=True)
     tmp = _REGISTRY + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -446,28 +489,37 @@ def _remember(vm, name, add):
 @public_tool
 def vm_snapshot(action, host=None, name=None, vm=None):
     """action: list | create | restore | delete, over `utmctl snapshot`. restore / delete
-    only act on snapshots labhand created (recorded in ~/.labhand/utm-snapshots.json)."""
+    only act on snapshots labhand created (recorded in ~/.labhand/utm-snapshots.json).
+    A libvirt VM: `virsh snapshot-*`; create and delete need the VM stopped."""
     tool = f"vm_snapshot({action})"
     if action not in ("list", "create", "restore", "delete"):
         return VMResult(False, "vm_snapshot: action must be list, create, restore or delete")
     hname, vmn, err = _vm(host, tool, vm)
     if err:
         return err
-    ok, why = snapshots_supported()
+    ok, why = (True, "") if _is_libvirt(vmn) else snapshots_supported()
     if not ok:
         return VMResult(False, f"{tool}: not available here - {why}")
     if action != "list" and not name:
         return VMResult(False, f"{tool}: give the snapshot `name`")
-    if action in ("restore", "delete") and name not in _registry().get(vmn, []):
+    if action in ("restore", "delete") and name not in _registry().get(_key(vmn), []):
         return VMResult(False, f"{tool}: {name!r} was not created by labhand for {vmn}; "
                                "labhand only restores or deletes its own snapshots")
+    st = None
     if action == "restore":
-        st, _ = _status(vmn)
+        st, out = _status(vmn)
+        if st is None and _is_libvirt(vmn):     # unknown is not "no jobs"
+            return VMResult(False, f"{tool}: {_status_cmd(vmn)} {vmn!r} failed: {out[:300]}")
         if st == "started":
             running = _running_jobs(hname)    # raises -> public_tool: ok=False naming the host
             if running:
                 return VMResult(False, f"{tool}: background job(s) running or of unknown state on {hname}: "
                                        f"{', '.join(running)}")
+    if _is_libvirt(vmn):
+        rc, out = _libvirt.snapshot(vmn, action, name, jobs_checked=st == "started")
+        if rc != 0:
+            return VMResult(False, f"{tool}: {out[:600]}")
+        return _snapshot_done(tool, action, hname, vmn, name, out, "virsh")
     # The subcommand's argument order is the one UTM 5.0.6 documents; if a later utmctl
     # differs, its own help comes back in the error.
     args = ["snapshot", action, vmn] + ([name] if name else [])
@@ -476,6 +528,10 @@ def vm_snapshot(action, host=None, name=None, vm=None):
         helptext = _utmctl(["snapshot", "--help"], timeout=30)[1]
         return VMResult(False, f"{tool}: utmctl {' '.join(args)} failed: {out[:300]}",
                         detail=helptext[:2000])
+    return _snapshot_done(tool, action, hname, vmn, name, out, "utmctl")
+
+
+def _snapshot_done(tool, action, hname, vmn, name, out, ctl):
     if action == "create":
         _remember(vmn, name, True)
     elif action == "delete":
@@ -483,4 +539,4 @@ def vm_snapshot(action, host=None, name=None, vm=None):
     if action == "restore":
         remote._drop(hname)
     return VMResult(True, f"{tool} on {hname} ({vmn}) ok", detail=out,
-                    known=[f"utmctl snapshot {action} {vmn} {name or ''}".strip()])
+                    known=[f"{ctl} snapshot {action} {vmn} {name or ''}".strip()])
