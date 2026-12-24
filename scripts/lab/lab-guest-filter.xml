@@ -1,0 +1,63 @@
+<!-- libvirt filter on the network card of every lab machine; libvirtd applies it, no sudo needed.
+     direction 'out' = sent by the guest, 'in' = sent to the guest. The first matching rule wins.
+     Two layers, both must let a packet through:
+     1. mac / ip rules (ebtables, on the bridge): no state, so a guest that sends FROM port 22 still
+        reaches the host's ports 32768-60999 here;
+     2. tcp / all rules (iptables): with connection state, which stops that. They need the kernel
+        module br_netfilter, which these rules load, and net.bridge.bridge-nf-call-iptables = 1.
+     lab-firewall.sh does the same once more on the host, without depending on that module. -->
+<filter name='lab-guest' chain='root'>
+  <!-- layer 1 -->
+  <rule action='accept' direction='inout' priority='100'>
+    <mac protocolid='arp'/>
+  </rule>
+  <!-- the host opens SSH to the guest; the guest's answers go to the host's client ports only -->
+  <rule action='accept' direction='in' priority='200'>
+    <ip srcipaddr='10.77.0.1' protocol='tcp' dstportstart='22'/>
+  </rule>
+  <rule action='accept' direction='out' priority='200'>
+    <ip dstipaddr='10.77.0.1' protocol='tcp' srcportstart='22' dstportstart='32768' dstportend='60999'/>
+  </rule>
+  <!-- nothing else to or from the host -->
+  <rule action='drop' direction='out' priority='300'>
+    <ip dstipaddr='10.77.0.1'/>
+  </rule>
+  <rule action='drop' direction='in' priority='300'>
+    <ip srcipaddr='10.77.0.1'/>
+  </rule>
+  <!-- the subnet's broadcast addresses: this host would receive them too -->
+  <rule action='drop' direction='out' priority='350'>
+    <ip dstipaddr='10.77.0.255'/>
+  </rule>
+  <rule action='drop' direction='out' priority='350'>
+    <ip dstipaddr='10.77.0.0'/>
+  </rule>
+  <!-- lab machines see each other -->
+  <rule action='accept' direction='inout' priority='400'>
+    <ip srcipaddr='10.77.0.0' srcipmask='24' dstipaddr='10.77.0.0' dstipmask='24'/>
+  </rule>
+  <!-- everything else: other networks, 255.255.255.255, multicast, IPv6, any other protocol -->
+  <rule action='drop' direction='inout' priority='1000'>
+    <mac/>
+  </rule>
+
+  <!-- layer 2: the same with state; libvirt adds the answers (ESTABLISHED) of an accepted connection -->
+  <rule action='accept' direction='in' priority='200'>
+    <tcp srcipaddr='10.77.0.1' dstportstart='22'/>
+  </rule>
+  <rule action='drop' direction='out' priority='300'>
+    <all dstipaddr='10.77.0.1'/>
+  </rule>
+  <rule action='drop' direction='out' priority='350'>
+    <all dstipaddr='10.77.0.255'/>
+  </rule>
+  <rule action='drop' direction='out' priority='350'>
+    <all dstipaddr='10.77.0.0'/>
+  </rule>
+  <rule action='accept' direction='inout' priority='400'>
+    <all srcipaddr='10.77.0.0' srcipmask='24' dstipaddr='10.77.0.0' dstipmask='24'/>
+  </rule>
+  <rule action='drop' direction='inout' priority='1000'>
+    <all/>
+  </rule>
+</filter>

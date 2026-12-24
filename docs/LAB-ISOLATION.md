@@ -148,7 +148,8 @@ And from the Mac, labhand must still work: `shell.run_cmd("echo ok", host="kali"
 # libvirt / KVM on a Linux host
 
 Everything above is about UTM on a Mac. This part is the same boundary for lab VMs that run in
-libvirt (`docs/LIBVIRT.md`). The human applies it; labhand changes no network. The host here is
+libvirt (`docs/LIBVIRT.md`). `docs/LAB-SETUP.md` builds such a lab with scripts (its network is called `lab`
+and lets lab machines see each other). The human applies what is below; labhand changes no network. The host here is
 Ubuntu 26.04 with ufw active and `firewall_backend = "iptables"` in `/etc/libvirt/network.conf`.
 
 **Goal.** Only the host opens connections, and only to the guest (SSH). A guest reaches neither the

@@ -125,7 +125,7 @@ task-specific bit.
 | Linux: debug | `linux.linux_gdb` (gdb-python, ASLR off, fixed PIE base) |
 | Linux: capability triage | `linux.linux_capa` (runs `capa` on a sample), `linux.linux_yara` (runs `yara <rules> <target>`); raw output only, the Brain interprets; a missing tool comes back as the raw error, never auto-installed |
 | Background jobs | `jobs.job_start`, `jobs.job_poll` |
-| VM power (local: `utmctl`, or `virsh` for a libvirt host, see `docs/LIBVIRT.md`) | `utm.vm_status`, `vm_start` (optionally `disposable`), `vm_stop`, `vm_revert` (fresh disposable session), `vm_snapshot` (UTM: needs >= 5.0.6 + macOS 26, refused before) |
+| VM power (local: `utmctl`, or `virsh` for a libvirt host, see `docs/LIBVIRT.md`; building the VMs: `docs/LAB-SETUP.md`) | `utm.vm_status`, `vm_start` (optionally `disposable`), `vm_stop`, `vm_revert` (fresh disposable session), `vm_snapshot` (UTM: needs >= 5.0.6 + macOS 26, refused before) |
 
 Three tools take an extra parameter that the Brain fills (the only coupling points
 that were refactored out of the tool bodies):
