@@ -91,6 +91,7 @@ untrusted) and `io.mast/consequential` (true for `vm_start/stop/revert/snapshot`
 `python skills/sync.py` copies to `.claude/skills/` (committed; never edit the copies;
 `tests/test_skills.py` fails on drift).
 `docs/`: `TOOLS.md`, `LINUX-UI.md`, `UTM.md`, `LIBVIRT.md`, `DESIGN.md`, `MAC-HOST.md`, `LAB-ISOLATION.md`,
+`LAB-SETUP.md` (builds the libvirt lab, `scripts/lab/`),
 `LAB-FINGERPRINTS.md` (what a sample can see of the lab). `scripts/install_cua_driver.py`.
 `tests/`: VM-free pytest. License Apache-2.0. The research study lives in the git-ignored
 research workspace: read its CLAUDE.md and STATUS.md first (the library itself makes no model calls).

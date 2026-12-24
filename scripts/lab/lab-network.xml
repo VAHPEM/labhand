@@ -1,0 +1,8 @@
+<!-- The lab network: no <forward> (no route out), no DHCP, no DNS. The machines see each other.
+     docs/LAB-SETUP.md. Change the subnet here, in lab-guest-filter.xml and in lab-firewall.sh together. -->
+<network>
+  <name>lab</name>
+  <bridge name='virbr-lab' stp='on' delay='0'/>
+  <dns enable='no'/>
+  <ip address='10.77.0.1' netmask='255.255.255.0'/>
+</network>

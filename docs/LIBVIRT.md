@@ -4,6 +4,7 @@
 calls, results and refusals as for UTM (`docs/UTM.md`). `labhand/utm.py` keeps the one flow (job checks,
 clean stop, sessions, own snapshots only); `labhand/_libvirt.py` runs `virsh` on this machine, arguments
 as a list, no shell. Network, clipboard, USB: `docs/LAB-ISOLATION.md`, libvirt part.
+To build Kali and Windows 11 machines from nothing: `docs/LAB-SETUP.md`.
 
 ## Set up
 
