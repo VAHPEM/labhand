@@ -104,17 +104,17 @@ xfce4-power-manager holds the power-key inhibitor and only shows a dialog, and p
 answers `CanPowerOff = challenge`. labhand always calls `sudo -n`, so a missing rule
 fails at once instead of waiting for a password.
 
-The rule, as installed on the Kali VM on 2026-11-15 (user `vahpem`; use your SSH user):
+The rule, as installed on the Kali VM on 2026-11-15 (replace `<you>` with your SSH user):
 
 ```
 # /etc/sudoers.d/labhand-power   (root:root, mode 0440)
-vahpem ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/poweroff, /usr/sbin/reboot
+<you> ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/poweroff, /usr/sbin/reboot
 ```
 
 Install it with a syntax check first, so a typo cannot lock you out of sudo:
 
 ```bash
-printf '%s\n' 'vahpem ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/poweroff, /usr/sbin/reboot' > /tmp/labhand-power
+printf '%s\n' "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/poweroff, /usr/sbin/reboot" > /tmp/labhand-power   # run as the SSH user
 sudo visudo -cf /tmp/labhand-power                 # must say "parsed OK"
 sudo install -o root -g root -m 0440 /tmp/labhand-power /etc/sudoers.d/labhand-power
 sudo -n -l /usr/bin/systemctl poweroff             # as the SSH user: prints the command, rc 0

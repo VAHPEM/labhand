@@ -43,8 +43,8 @@ def _first(os_name):
 _L, _W = _first("linux"), _first("windows")
 KALI_HOST, KALI_USER = (_L.address, _L.user) if _L else ("", "")
 WIN_HOST, WIN_USER = (_W.address, _W.user) if _W else ("", "")
-KALI_PYTHON = _L.python if _L else hosts.LEGACY_KALI_PYTHON
-WIN_PYTHON_EXE = _W.python if _W else hosts.LEGACY_WIN_PYTHON
+KALI_PYTHON = _L.python if _L else "python3"
+WIN_PYTHON_EXE = _W.python if _W else "python"
 
 
 def host_os(host):
@@ -237,6 +237,12 @@ def ssh_exec(cmd, host=None, read_timeout=None):
         e = (e or "") + (f"\n(TIMEOUT after {read_timeout}s - the command was still "
                          f"running; {len(o)} chars of output above arrived before the "
                          "timeout and are REAL)")
+    try:
+        hint = hosts.missing_python_hint(hosts.get(host), cmd, o, e)
+    except hosts.HostError:
+        hint = ""
+    if hint:
+        e = f"{e}\n{hint}"
     return o, e
 
 

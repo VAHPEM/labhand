@@ -123,10 +123,11 @@ The biggest non-core tools: `run_steps` 1,745, `start_session` 1,741,
 
 ### `LABHAND_MAC_MCP_COMMAND` — the argv to use
 
-**Recommended (default): leave it unset**, or set it to
+**Recommended (default): leave it unset**, or set it to (in every command here, replace
+`<you>` with your macOS user name)
 
 ```bash
-export LABHAND_MAC_MCP_COMMAND='["/Users/vahpem/.local/bin/cua-driver", "mcp"]'
+export LABHAND_MAC_MCP_COMMAND='["/Users/<you>/.local/bin/cua-driver", "mcp"]'
 ```
 
 This is the path GATE.md measured (app TCC identity, background behaviour, latencies).
@@ -142,7 +143,7 @@ each with a cost; use one only for a client that loads all schemas up front:
 1. **`--direct` + user policy** (one argv, measured to list 14 tools):
 
    ```bash
-   export LABHAND_MAC_MCP_COMMAND='["/usr/bin/env", "CUA_DRIVER_POLICY_FILE=/Users/vahpem/.cua-driver/labhand-core-policy.yaml", "/Users/vahpem/.local/bin/cua-driver", "mcp", "--direct"]'
+   export LABHAND_MAC_MCP_COMMAND='["/usr/bin/env", "CUA_DRIVER_POLICY_FILE=/Users/<you>/.cua-driver/labhand-core-policy.yaml", "/Users/<you>/.local/bin/cua-driver", "mcp", "--direct"]'
    ```
 
    Caveat: `--direct` runs the runtime inside the worker process, so TCC attribution is
@@ -151,8 +152,8 @@ each with a cost; use one only for a client that loads all schemas up front:
    background behaviour was **not** measured (driving apps was out of scope).
 2. **A private policy daemon inside CuaDriver.app** (keeps the app identity; not
    measured): start it once, e.g.
-   `open -n -g --env CUA_DRIVER_POLICY_FILE=/Users/vahpem/.cua-driver/labhand-core-policy.yaml /Applications/CuaDriver.app --args serve --socket /Users/vahpem/Library/Caches/cua-driver/labhand-core.sock`,
-   then `LABHAND_MAC_MCP_COMMAND='["/Users/vahpem/.local/bin/cua-driver", "mcp", "--socket", "/Users/vahpem/Library/Caches/cua-driver/labhand-core.sock"]'`.
+   `open -n -g --env CUA_DRIVER_POLICY_FILE=/Users/<you>/.cua-driver/labhand-core-policy.yaml /Applications/CuaDriver.app --args serve --socket /Users/<you>/Library/Caches/cua-driver/labhand-core.sock`,
+   then `LABHAND_MAC_MCP_COMMAND='["/Users/<you>/.local/bin/cua-driver", "mcp", "--socket", "/Users/<you>/Library/Caches/cua-driver/labhand-core.sock"]'`.
    Needs its own lifecycle (start after login, `cua-driver stop --socket …`).
 
 The core policy file both alternatives use (`~/.cua-driver/labhand-core-policy.yaml`;

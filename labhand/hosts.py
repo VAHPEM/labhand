@@ -5,9 +5,9 @@ Read from the environment (the `.env` labhand loads):
 
     LABHAND_HOSTS=kali,windows,win2         # names, in order; the first is the default host
     KALI_HOST=192.168.64.5                  # per host <NAME>_HOST, <NAME>_USER, <NAME>_OS
-    KALI_USER=vahpem
+    KALI_USER=analyst
     KALI_OS=linux                           # linux | windows
-    KALI_PYTHON=/home/vahpem/venv/bin/python3   # optional: interpreter for run_script / jobs
+    KALI_PYTHON=/home/analyst/venv/bin/python3  # optional: interpreter for run_script / jobs
     KALI_UTM_VM=Kali Linux                  # optional: the UTM VM name (snapshots)
     KALI_LIBVIRT_VM=kali                    # instead of _UTM_VM: the libvirt domain name
     KALI_GHIDRA_HEADLESS=/opt/g/support/analyzeHeadless  # optional, linux: for linux_ghidra (setting())
@@ -16,7 +16,9 @@ Read from the environment (the `.env` labhand loads):
 
 Without LABHAND_HOSTS the inventory is built from the pre-inventory keys, so an existing
 `.env` works unchanged: `kali` from KALI_HOST / KALI_USER (linux, KALI_PYTHON) and, when
-WIN_HOST is set, `windows` from WIN_HOST / WIN_USER (windows, WIN_PYTHON_EXE).
+WIN_HOST is set, `windows` from WIN_HOST / WIN_USER (windows, WIN_PYTHON_EXE). When
+KALI_PYTHON / WIN_PYTHON_EXE is unset, the interpreter is derived from that host's user
+(legacy_python()), and a "not found" error says which key to set.
 
 Every tool branches on a host's OS, never on its name. An unknown name is refused
 before any connection is made, naming the hosts that exist.
@@ -41,9 +43,44 @@ load_dotenv(env_path("LABHAND_ENV", "DUALVM_ENV", os.path.join(_HERE, "..", ".en
 OSES = ("linux", "windows")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
-# Interpreter defaults of the original two-VM lab (used only for the fallback inventory).
-LEGACY_KALI_PYTHON = "/home/vahpem/analysis-venv/bin/python3"
-LEGACY_WIN_PYTHON = r"C:\Users\vahpem\AppData\Local\Programs\Python\Python314\python.exe"
+
+def legacy_python(osname, user):
+    """The interpreter a pre-inventory `.env` gets when it sets none: the original two-VM
+    lab's location inside the SSH user's home on that VM."""
+    if not user:
+        return "python" if osname == "windows" else "python3"
+    if osname == "windows":
+        return rf"C:\Users\{user}\AppData\Local\Programs\Python\Python314\python.exe"
+    home = "/root" if user == "root" else f"/home/{user}"
+    return f"{home}/analysis-venv/bin/python3"
+
+
+def missing_python_hint(h, cmd, out, err):
+    """One line naming the key to set when running `cmd` showed that `h`'s derived
+    interpreter is not there; "" otherwise (including for a configured interpreter)."""
+    if not h.python_key:
+        return ""
+    if h.is_windows:
+        # cmd.exe and PowerShell name a program they cannot start, but when its folder is
+        # gone cmd.exe only says "cannot find the path". PowerShell wraps long lines, so
+        # whitespace is ignored. A command that ran under the interpreter ends in __RC=,
+        # and may print either message for a path of its own.
+        unwrapped = re.sub(r"\s+", "", out + err)
+        named = re.search(re.escape(re.sub(r"\s+", "", h.python)) + r"""["']*isnotrecognized""",
+                          unwrapped)
+        missing = "__RC=" not in out and (
+            named or (h.python in cmd and "cannot find the path specified" in err))
+    else:
+        missing = re.search(re.escape(h.python) + r"['\u2019]?: (No such file or directory|not found)",
+                            out + "\n" + err)
+    if not missing:
+        return ""
+    return python_hint(h)
+
+
+def python_hint(h):
+    return (f"labhand: no interpreter at {h.python} (the default when {h.python_key} is unset); "
+            f"set {h.python_key}=<full path of python on that VM> in .env")
 
 
 class Host(NamedTuple):
@@ -54,6 +91,7 @@ class Host(NamedTuple):
     python: str        # interpreter for run_script / job scripts on this host
     utm_vm: str = ""   # UTM VM name, "" if not given
     libvirt_vm: str = ""   # libvirt domain name, "" if not given; never together with utm_vm
+    python_key: str = ""   # set when `python` is a derived default: the .env key to set
 
     @property
     def is_windows(self):
@@ -137,18 +175,22 @@ def load(env=None):
 
 
 def _legacy(env):
+    def host(name, address, user, osname, key, utm, libvirt):
+        set_python = env.get(key, "").strip()
+        python = set_python or legacy_python(osname, user)
+        derived = "" if set_python or not user else key
+        return Host(name, address, user, osname, python, *_one_backend(name, utm, libvirt), derived)
+
     inv = {}
     if env.get("KALI_HOST", "").strip():
-        inv["kali"] = Host("kali", env["KALI_HOST"].strip(), env.get("KALI_USER", "").strip(),
-                           "linux", env.get("KALI_PYTHON", "").strip() or LEGACY_KALI_PYTHON,
-                           *_one_backend("kali", env.get("KALI_UTM_VM", "").strip(),
-                                         env.get("KALI_LIBVIRT_VM", "").strip()))
+        inv["kali"] = host("kali", env["KALI_HOST"].strip(), env.get("KALI_USER", "").strip(),
+                           "linux", "KALI_PYTHON", env.get("KALI_UTM_VM", "").strip(),
+                           env.get("KALI_LIBVIRT_VM", "").strip())
     if env.get("WIN_HOST", "").strip():
-        inv["windows"] = Host("windows", env["WIN_HOST"].strip(), env.get("WIN_USER", "").strip(),
-                              "windows", env.get("WIN_PYTHON_EXE", "").strip() or LEGACY_WIN_PYTHON,
-                              *_one_backend("windows", env.get("WIN_UTM_VM", "").strip(),
-                                            (env.get("WIN_LIBVIRT_VM") or env.get("WINDOWS_LIBVIRT_VM")
-                                             or "").strip()))
+        inv["windows"] = host("windows", env["WIN_HOST"].strip(), env.get("WIN_USER", "").strip(),
+                              "windows", "WIN_PYTHON_EXE", env.get("WIN_UTM_VM", "").strip(),
+                              (env.get("WIN_LIBVIRT_VM") or env.get("WINDOWS_LIBVIRT_VM")
+                               or "").strip())
     return inv
 
 

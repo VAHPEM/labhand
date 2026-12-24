@@ -659,7 +659,7 @@ def run_script(script, host=None, kind=None, timeout=20, python=None):
     # cmd.exe and PowerShell alike.
     name = remote.scratch_name("script", exts[kind])
     # The python3 interpreter is PER HOST. Until 2026-09-23 this always used
-    # remote.KALI_PYTHON (/home/vahpem/analysis-venv/bin/python3), bash-quoted, so
+    # remote.KALI_PYTHON (a Linux venv path), bash-quoted, so
     # run_script(kind="python3", host="windows") asked cmd.exe to run a Linux path in
     # single quotes - it could never work.
     if h.is_windows:

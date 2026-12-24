@@ -41,7 +41,7 @@ def test_current_env_without_labhand_hosts_still_gives_kali_and_windows():
     k, w = inv["kali"], inv["windows"]
     assert (k.address, k.user, k.os, k.python) == ("10.0.0.5", "k", "linux", "/v/python3")
     assert (w.address, w.user, w.os) == ("10.0.0.10", "w", "windows")
-    assert w.python == hosts.LEGACY_WIN_PYTHON and w.is_windows and not k.is_windows
+    assert w.python == hosts.legacy_python("windows", "w") and w.is_windows and not k.is_windows
 
 
 def test_windows_is_optional_in_the_fallback():

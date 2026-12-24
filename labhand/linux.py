@@ -466,9 +466,10 @@ _PYGHIDRA_CHECK_T = 60               # s; the import check runs before (and besi
 _GHIDRA_KILL_GRACE = 5               # s; `timeout -k` grace after SIGTERM
 # Ghidra compiles a .java post-script into an OSGi bundle OUTSIDE the per-call dir:
 # <user settings>/osgi/compiled-bundles/<Integer.toHexString(scriptDir.getAbsolutePath()
-# .hashCode())>/ (measured on Kali, Ghidra 12.1.3, 2026-11-20: script dir
-# /home/vahpem/samples/_lh_ghidra_35ef4d5a415e458b99148e79020d889b/scripts -> f851c098). The
-# per-call script dir makes that name unique per call, so the EXIT trap computes it with
+# .hashCode())>/ (this naming rule was measured on Kali, Ghidra 12.1.3, 2026-11-20;
+# for example, the script dir
+# /home/analyst/samples/_lh_ghidra_35ef4d5a415e458b99148e79020d889b/scripts gives 1953fb9d).
+# The per-call script dir makes that name unique per call, so the EXIT trap computes it with
 # this bash port of Java's String.hashCode (exact for ASCII paths; the uuid part always is)
 # and removes the bundle if it was written during this call (newer than the call's stamp).
 _GHIDRA_JHASH_FN = ("__lh_jh() { local s=$1 h=0 i c; for ((i=0; i<${#s}; i++)); do "

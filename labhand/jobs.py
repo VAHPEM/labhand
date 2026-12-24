@@ -140,8 +140,11 @@ def job_start(name, command=None, script=None, host=None, python=None, truncated
 
     m = re.search(r"JOB_PID=(\d+)", out)
     if not m:
+        # Win32_Process.Create returns 9 (path not found) when the interpreter is not there.
+        hint = (" " + hosts.python_hint(h)
+                if h.python_key and "JOB_CREATE_FAILED=9" in out else "")
         return VMResult(False, f"job_start: the job did not report a pid, so it did "
-                                 f"NOT start. Output: {out[:400]}")
+                                 f"NOT start. Output: {out[:400]}{hint}")
     pid = m.group(1)
     return VMResult(True, f"job '{nm}' started on {host} (pid {pid}) - it keeps "
                             f"running after this call; check it with job_poll(name='{nm}')",

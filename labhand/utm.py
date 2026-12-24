@@ -30,7 +30,7 @@ over SSH (`shutdown /s /t 0` on Windows; `sudo -n /usr/bin/systemctl poweroff` o
 `-n` so a missing sudo rule fails at once) and also sends UTM's ACPI power button. If
 the guest stays up, it fails and says so - it never forces. Measured 2026-11-14/15: the
 Kali VM ignores the ACPI button (xfce4-power-manager holds the power-key inhibitor) and
-shuts down cleanly in ~9 s through its passwordless sudo rule for poweroff (vahpem,
+shuts down cleanly in ~9 s through its passwordless sudo rule for poweroff (the SSH user,
 /etc/sudoers.d/labhand-power, see docs/LAB-ISOLATION.md); Windows shuts down on
 `shutdown /s`. After a restart
 Windows waits at the logon screen unless autologon is set: the win_* GUI tools need

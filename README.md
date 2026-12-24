@@ -63,7 +63,11 @@ where every tool works on every host.
 Every tool takes `host=<name>` and branches on that host's OS; an unknown name is refused
 (with the list of known hosts) before anything connects. Without `LABHAND_HOSTS` the
 older keys still work: `KALI_HOST` / `KALI_USER` (+ `KALI_PYTHON`) give `kali`, `WIN_HOST`
-/ `WIN_USER` (+ `WIN_PYTHON_EXE`) give `windows`. The key is never printed or committed.
+/ `WIN_USER` (+ `WIN_PYTHON_EXE`) give `windows`. If `KALI_PYTHON` / `WIN_PYTHON_EXE` is unset,
+the interpreter is looked for in that user's home on the VM
+(`/home/<user>/analysis-venv/bin/python3`, `/root/...` for root;
+`C:\Users\<user>\AppData\Local\Programs\Python\Python314\python.exe`); set the key if yours
+is elsewhere. The key is never printed or committed.
 
 ## Use as a library
 

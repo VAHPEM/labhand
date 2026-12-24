@@ -547,10 +547,10 @@ def test_ghidra_r2_f1_both_python3_calls_use_safe_path(captured):
 
 
 def test_ghidra_r2_f2_bundle_hash_matches_ghidra(tmp_path):
-    """The bash port of Java's String.hashCode gives Ghidra's bundle dir name; anchor: the
-    value measured live on Kali (Ghidra 12.1.3, 2026-11-20)."""
-    measured = "/home/vahpem/samples/_lh_ghidra_35ef4d5a415e458b99148e79020d889b/scripts"
-    assert _java_hash_hex(measured) == "f851c098"
+    """The bash port of Java's String.hashCode gives Ghidra's bundle dir name (the naming rule
+    was measured live on Kali, Ghidra 12.1.3, 2026-11-20)."""
+    measured = "/home/analyst/samples/_lh_ghidra_35ef4d5a415e458b99148e79020d889b/scripts"
+    assert _java_hash_hex(measured) == "1953fb9d"
     for text in (measured, "/a", "", "/home/u/s amples/_lh_ghidra_0/scripts", "x" * 300):
         out = subprocess.run(["bash", "-c", linux._GHIDRA_JHASH_FN + '\n__lh_jh "$1"', "-", text],
                              capture_output=True, text=True, check=True).stdout

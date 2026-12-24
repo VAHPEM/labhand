@@ -571,6 +571,11 @@ def _win_frida_run(host, script, program, pid, prog, arglist, wait, kill, deskto
         timed_out = state in ("timeout", "killed")
 
     ended = "__FRIDA_END__" in text
+    # session 1 output does not pass through ssh_exec, which adds this line elsewhere
+    hint = "" if ended else hosts.missing_python_hint(hosts.get(host), "", text, "")
+    if hint:
+        return VMResult(False, f"win_frida: the driver did not start. {hint}",
+                        detail=text[-1500:])
     text = _fix_js_lines(text.replace("__FRIDA_END__", "").strip())
     if frida_sync_note:
         text = frida_sync_note + "\n" + text

@@ -15,6 +15,8 @@ Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` keeps 
   `win_frida(python="arm64")`). Without
   `LABHAND_HOSTS` the old keys still work unchanged: `kali` from `KALI_HOST` /
   `KALI_USER` (+ `KALI_PYTHON`), `windows` from `WIN_HOST` / `WIN_USER` (+ `WIN_PYTHON_EXE`).
+  An unset `KALI_PYTHON` / `WIN_PYTHON_EXE` is derived from that user
+  (`hosts.legacy_python`); when nothing is there, the error names the key to set.
 - **Working directory** on every host: `LABHAND_WORKDIR` (default `samples`, relative to
   the SSH user's home, letters/digits/`._-/` only). Every tool starts there, relative
   paths resolve there, spills / jobs / uploads land there. "samples/" in this file means it.
