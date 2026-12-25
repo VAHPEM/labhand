@@ -1,9 +1,10 @@
 """The worker-rules block beacon writes into every worker's CLAUDE.md is loaded on every worker turn: it stays
-small (<= 4 KB with its markers) and keeps every rule; the long wording lives in beacon/README.md."""
+small (<= 4 KB with its markers) and keeps every rule: the ledger's in beacon/WORKER.md (all a --supervised
+setup writes), the rest in beacon/WORKER_ALONE.md; the long wording lives in beacon/README.md."""
 import os
 import re
 
-from beacon.project import MARK_BEGIN, MARK_END, merge_claude_md
+from beacon.project import MARK_BEGIN, MARK_END, merge_claude_md, worker_rules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -17,53 +18,67 @@ def _flat(text):
     return re.sub(r"\s+", " ", text)
 
 
-# One keyword (or a few) per rule of the block: removing a rule removes its keyword.
-RULE_KEYWORDS = {
-    "the ledger is the plan": ("The ledger is the plan", "start_node", "ledger_view", "problem_note",
-                               "(cut, N more chars)"),
-    "record every option": ("Record every option", "add_node", 'ask(kind="approach_choice"', "best first",
-                            "effectiveness first, then cost", "A or B?"),
-    "propose a problem": ("propose_problem(title, rationale, evidence_ids)", "problem_approval=human",
-                          "problem_approval=auto", "keep working on the other problems", "never a problem",
-                          "a bug you found", "requirement the spec implies", "target nobody tests",
-                          "do not propose it again under another name", "WAITING FOR APPROVAL"),
-    "reopened nodes": ("REOPENED by", "CANDIDATE REJECTED by"),
-    "evidence": ("attach_evidence", "raw output", "sha256", "identical output counts once"),
-    "closing": ("set_status(done)", "dead_end", "assumption", "propose_done"),
-    "near done": ("claim_near_done", "remaining_steps"),
+# One keyword (or a few) per rule: removing a rule removes its keyword.
+LEDGER_KEYWORDS = {                    # beacon/WORKER.md
+    "the ledger is the plan": ("the node the ledger names", "start_node", "ledger_view", "problem_note",
+                               "the human's instructions"),
+    "record every option": ("add_node", "don't offer it", 'ask(kind="approach_choice")', "best first",
+                            "a result contradicts it", "effectiveness first, then cost"),
+    "propose a problem": ("propose_problem", "never a problem", "a bug you found", "requirement the spec implies",
+                          "target nobody tests", "WAITING FOR APPROVAL", "do the others",
+                          "don't propose it under another name"),
+    "reopened nodes": ("REOPENED", "CANDIDATE REJECTED", "before re-proposing"),
+    "evidence": ("attach_evidence", "raw output", "sha256", "Identical output counts once"),
+    "closing": ("done needs evidence", "dead_end", "assumption", "propose_done"),
+    "near done": ("claim_near_done", "held to its steps"),
     "background job": ("job_start", "mark_waiting", "job_poll"),
-    "vm honest": ("vm_check", "set_baseline=true"),
-    "asking": ('ask(kind="need_info")', 'ask(kind="need_permission")', "ask_before_running_real_samples",
-               "real malware sample", "Never end a turn on a question"),
-    "no leftover list": ("still missing", "Follow-ups of P1"),
-    "stuck": ("Stuck", "weakest assumption", "decoy"),
-    "tokens": ("Tokens", "line range", "rg -n", "only related tests", "never the full suite", "-q", "tail -n 20",
-               "never paste long output", "summarise + path", "subagents", "read-only fan-out",
+    "vm honest": ("vm_check", "clean VM", "set_baseline=true"),
+    "asking": ("need_info", "the human alone has", "need_permission", "record what ran",
+               "a real malware sample may wait for the human",
+               "no question (`ask()` instead)"),
+    "no leftover list": ("still missing", "do each item or record it", "Follow-ups of P1"),
+    "stuck": ("Stuck", "weakest assumption", "widen the view", "decoy"),
+    "limits": ("safety rules apply", "out-of-scope", ".claude/agents", "Todo/Task tools",
+               "CronCreate/ScheduleWakeup", "claude` from Bash", "Subagents cannot call beacon tools"),
+    "the human's part": ("never run those", "beacon: verify P<n>", "deliberate leads", "Paused", "[beacon]"),
+}
+ALONE_KEYWORDS = {                     # beacon/WORKER_ALONE.md
+    "full text": ("Worker rules in full",),
+    "tokens": ("line range", "rg -n", "-q", "tail -n 20", "Never paste long output", "summarise + path",
                "1/3 of the context window", "checkpoint", "continues fresh from the ledger"),
-    "limits": ("safety rules apply in full", "out-of-scope", ".claude/agents", "Write/Edit/Bash",
-               "TodoWrite/TaskCreate/TaskUpdate", "CronCreate/ScheduleWakeup", "claude` from Bash",
-               "A subagent (Agent tool) cannot call the beacon tools"),
-    "the human's part": ("beacon: verify P<n>", "deliberate leads", "Paused", "[beacon]", "prefer `ask()`"),
+    "tests": ("only related tests", "never the full suite", "once before merging"),
+    "subagents": ("read-only fan-out", "return findings", "record them"),
 }
 
 
+def _missing(text, keywords):
+    return [f"{rule}: {kw}" for rule, kws in keywords.items() for kw in kws if kw not in text]
+
+
 def test_worker_rules_block_is_at_most_4_kb():
-    rules = _read("beacon", "WORKER.md")
-    block = merge_claude_md("", rules)[0]
+    block = merge_claude_md("", worker_rules())[0]
     assert block.startswith(MARK_BEGIN) and block.rstrip().endswith(MARK_END)
     assert len(block.encode("utf-8")) <= 4096, len(block.encode("utf-8"))
 
 
+def test_worker_rules_ledger_part_is_at_most_2200_characters():
+    assert len(_read("beacon", "WORKER.md")) <= 2200
+
+
 def test_worker_rules_keep_every_rule_keyword():
+    assert _missing(_flat(_read("beacon", "WORKER.md")), LEDGER_KEYWORDS) == []
+    assert _missing(_flat(_read("beacon", "WORKER_ALONE.md")), ALONE_KEYWORDS) == []
+
+
+def test_worker_rules_ledger_part_leaves_the_rest_to_the_supervisor():
     text = _flat(_read("beacon", "WORKER.md"))
-    missing = [f"{rule}: {kw}" for rule, kws in RULE_KEYWORDS.items() for kw in kws if kw not in text]
-    assert not missing, missing
+    for kw in ("Tokens", "tail -n 20", "full suite", "related tests", "fan-out"):
+        assert kw not in text, kw
 
 
 def test_worker_rules_say_never_full_suite():
-    text = _flat(_read("beacon", "WORKER.md"))
-    assert "only related tests (`-k`, touched/task-named), never the full suite" in text
-    assert "(supervisor: once, pre-merge)" in text
+    text = _flat(_read("beacon", "WORKER_ALONE.md"))
+    assert "run only related tests" in text and "never the full suite" in text
     assert "full suite once at the end" not in text
     readme = _flat(_read("beacon", "README.md"))
     assert "Never run the full suite" in readme and "runs it once before merging" in readme

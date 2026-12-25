@@ -7,8 +7,9 @@ Writes, inside DIR only (apart from the target of a symlinked file, below), merg
                                 carry absolute paths of this machine, hence "local")
   .mcp.json                     the beacon MCP server entry (and, with --allow-mac, the labhand-mac
                                 server, enabled in enabledMcpjsonServers and allowed as mcp__labhand-mac)
-  CLAUDE.md                     the worker rules (beacon/WORKER.md) between markers,
-                                replaced in place on a re-run
+  CLAUDE.md                     the worker rules between markers, replaced in place on a re-run:
+                                beacon/WORKER.md (the ledger's rules), then beacon/WORKER_ALONE.md
+                                (the rest; left out with --supervised: the supervisor brings its own)
   .claude/beacon-setup.json     setup's record of what it added because it was absent (written
                                 first; a re-run adds to it), so teardown removes only that
 
@@ -233,6 +234,16 @@ def merge_mac(cfg, settings, argv):
     return c, ch_mcp, s, ch_s
 
 
+def worker_rules(supervised=False):
+    """The text of the worker-rules block: the ledger's rules (WORKER.md) and, unless a supervisor brings its
+    own token / test / subagent rules (supervised), the ones a worker on its own needs (WORKER_ALONE.md)."""
+    parts = []
+    for name in ("WORKER.md",) if supervised else ("WORKER.md", "WORKER_ALONE.md"):
+        with open(os.path.join(REPO, "beacon", name), encoding="utf-8") as fh:
+            parts.append(fh.read().strip())
+    return "\n\n".join(parts)
+
+
 def merge_claude_md(text, rules):
     block = f"{MARK_BEGIN}\n{rules.strip()}\n{MARK_END}"
     text = text or ""
@@ -377,8 +388,9 @@ def _write(path, content, dry_run, backup=True):
 
 
 def setup_project(project, python, mcp_python, shared=False, allow_labhand=False, dry_run=False,
-                  quiet_shell=False, allow_mac=False):
-    """allow_mac: also add the labhand-mac server (Mac control) to the project's .mcp.json, enable it and allow
+                  quiet_shell=False, allow_mac=False, supervised=False):
+    """supervised: write only the ledger's rules into CLAUDE.md (see `worker_rules`).
+    allow_mac: also add the labhand-mac server (Mac control) to the project's .mcp.json, enable it and allow
     its tools. Its command ($LABHAND_MAC_MCP_COMMAND, else `cua-driver mcp`) is only written, never run here; a
     malformed $LABHAND_MAC_MCP_COMMAND raises MacCommandError before anything is read or written."""
     mac_argv = mac_command() if allow_mac else None      # a malformed override is refused before any write
@@ -539,13 +551,11 @@ def setup_project(project, python, mcp_python, shared=False, allow_labhand=False
             os.chmod(wp, 0o755)
 
     cp = os.path.join(project, "CLAUDE.md")
-    with open(os.path.join(REPO, "beacon", "WORKER.md"), encoding="utf-8") as fh:
-        rules = fh.read()
     old = ""
     if os.path.exists(cp):
         with open(cp, encoding="utf-8") as fh:
             old = fh.read()
-    new_text, ch = merge_claude_md(old, rules)
+    new_text, ch = merge_claude_md(old, worker_rules(supervised))
     if ch:
         changes += [f"CLAUDE.md: {c}" for c in ch + _setup_backup(cp, dry_run)]
         _write(cp, new_text, dry_run, backup=False)

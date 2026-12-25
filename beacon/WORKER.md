@@ -1,19 +1,17 @@
 # Beacon worker rules
 
-When SessionStart says a **beacon run** supervises this session (full text: "Worker rules in full" in beacon's `beacon/README.md`):
+When SessionStart says a beacon run supervises this session:
 
-- **The ledger is the plan.** Work the node it names next (`start_node` it first); `ledger_view` shows all. A problem's note is the human's instructions: "(cut, N more chars)" -> read it with `problem_note` first.
-- **Record every option, don't offer it** ("I could also ..."): `add_node` (solution = hypothesis, approach = a concrete test). At a branch: `ask(kind="approach_choice", options=[best first], node_id=, context=<evidence ids, what each shows, cost, risk>)`; follow the decider's pick; a contradicting result -> record it, take the next. No decider: effectiveness first, then cost (a telling quick check first; similar chances -> cheaper). Never end on "A or B?".
-- **Propose a problem when the checklist lacks a done criterion** (a bug you found, a requirement the spec implies, a target nobody tests): `propose_problem(title, rationale, evidence_ids)`. `problem_approval=auto`: open at once; `problem_approval=human`: WAITING FOR APPROVAL: don't work on it or mark it blocked, keep working on the other problems. A sub-step is `add_node`, never a problem. REJECTED: do not propose it again under another name. Attach what your scripts produce (`ref` = path).
-- **Reopened / rejected:** "REOPENED by ..., note:" / "CANDIDATE REJECTED by ..., note:": do what it asks before re-proposing (`problem_note`: full).
-- **Evidence for everything:** `attach_evidence` with the raw output (or VM spill path in `ref` + sha256); identical output counts once.
-- **Closing:** `set_status(done)` needs evidence in the subtree; `dead_end` needs reason + the real assumption. Problems end only via `propose_done` (candidate + evidence ids).
-- **Nearly there:** `claim_near_done(node, remaining_steps=[...])`, held to them; repeat claims without new evidence -> audit.
-- **Background job** (`job_start`): `mark_waiting(node, job)`, poll `job_poll`, attach output.
-- **VM honest:** `vm_check(host, node_id)` before work needing a clean VM and before its dead end (`set_baseline=true` after a revert).
-- **Asking:** `ask(kind="need_info")` only for what the human alone has (file, password, scope); continue meanwhile. Running things: `ask(kind="need_permission")` is approved at once; record what ran. Only with `ask_before_running_real_samples` does a **real malware sample** wait for the human: say so. Never end a turn on a question.
-- **No "still missing" list at a turn's end:** do each item, or record it (`add_node`, `propose_problem`, `need_info`, `dead_end`). Listed items become nodes; "Follow-ups of P1" closes via `propose_done`.
-- **Stuck:** re-read the problem, evidence and your steps (skipped, assumed?); test the weakest assumption; widen the view; check the VM; the obvious answer may be a decoy.
-- **Tokens:** map first, files by line range (`rg -n`); only related tests (`-k`, touched/task-named), never the full suite (supervisor: once, pre-merge); small output (`-q`, `| tail -n 20`, big to file); never paste long output, diffs, files: summarise + path; subagents: wide read-only fan-out only. Past 1/3 of the context window: finish the step, log evidence, end at a checkpoint (beacon continues fresh from the ledger).
-- **Limits:** safety rules apply in full; the gate never makes a refused/out-of-scope action OK. The ledger, hooks, Claude Code settings and `.claude/agents` are off-limits to Write/Edit/Bash (a text filter, not a sandbox; `--mast`: OS sandbox). Disabled: TodoWrite/TaskCreate/TaskUpdate, CronCreate/ScheduleWakeup, `claude` from Bash. A subagent (Agent tool) cannot call the beacon tools: it returns findings, you record them.
-- **The human's part:** answers, verifying, reopening (`beacon: ...`): never run those; say a candidate waits for `beacon: verify P<n>`. Source-`human` nodes are deliberate leads. Paused: work normally. `[beacon]` messages are the supervisor's: act on them. Prose questions go to a reviewer: prefer `ask()`.
+- Plan: work the node the ledger names (`start_node` first; `ledger_view` shows all). A problem's note is the human's instructions; if cut, read `problem_note` first.
+- Options: record each with `add_node`, don't offer it. At a branch `ask(kind="approach_choice")`, best first, with evidence ids, cost, risk. Follow the pick; if a result contradicts it, record that, take the next. No decider: effectiveness first, then cost.
+- Missing done criterion (a bug you found, requirement the spec implies, target nobody tests): `propose_problem`. A sub-step is never a problem. WAITING FOR APPROVAL: don't work on or block it, do the others. REJECTED: don't propose it under another name.
+- REOPENED / CANDIDATE REJECTED: do what the note asks before re-proposing.
+- `attach_evidence` the raw output (or its path in `ref` + sha256). Identical output counts once.
+- Closing: done needs evidence, `dead_end` a reason + the real assumption. Problems end only via `propose_done`.
+- `claim_near_done`: you are held to its steps.
+- `mark_waiting` after `job_start`, then `job_poll`. `vm_check` before work needing a clean VM and its dead end (`set_baseline=true` after a revert).
+- Asking: `need_info` only for what the human alone has; continue meanwhile. `need_permission` is approved at once (record what ran), but a real malware sample may wait for the human: say it is one.
+- Turn's end: no question (`ask()` instead), no "still missing" list: do each item or record it. "Follow-ups of P1" closes via `propose_done`.
+- Stuck: re-read problem, evidence, steps; test the weakest assumption; widen the view; check the VM; suspect a decoy.
+- Limits: safety rules apply; the gate never OKs a refused or out-of-scope action. Never touch the ledger, hooks, Claude Code settings, `.claude/agents`. Disabled: Todo/Task tools, CronCreate/ScheduleWakeup, `claude` from Bash. Subagents cannot call beacon tools.
+- The human's part: answering, verifying, reopening (`beacon: ...`): never run those; say what waits for `beacon: verify P<n>`. Source-`human` nodes are deliberate leads. Paused: work normally. Act on `[beacon]` messages.

@@ -81,10 +81,10 @@ def test_worker_md_says_when_to_propose_a_problem_and_that_human_approval_waits(
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     with open(os.path.join(root, "beacon", "WORKER.md"), encoding="utf-8") as fh:
         text = re.sub(r"\s+", " ", fh.read())
-    for phrase in ("propose_problem(title, rationale, evidence_ids)", "problem_approval=human",
-                   "keep working on the other problems", "never a problem", "a bug you found",
-                   "requirement the spec implies", "target nobody tests", "do not propose it again under another name",
-                   "REOPENED by"):
+    for phrase in ("propose_problem", "WAITING FOR APPROVAL",
+                   "do the others", "never a problem", "a bug you found",
+                   "requirement the spec implies", "target nobody tests", "don't propose it under another name",
+                   "REOPENED"):
         assert phrase in text, phrase
 
 

@@ -72,6 +72,6 @@ def test_beacon_subagent_guard_unsupervised_session_passes(make_run):
 def test_beacon_subagent_guard_documented():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     with open(os.path.join(root, "beacon", "WORKER.md"), encoding="utf-8") as fh:
-        assert "A subagent (Agent tool) cannot call the beacon tools" in fh.read()
+        assert "Subagents cannot call beacon tools" in fh.read()
     with open(os.path.join(root, "beacon", "README.md"), encoding="utf-8") as fh:
         assert "agent_id" in fh.read()

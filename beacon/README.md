@@ -803,13 +803,21 @@ the only visible difference is `, K inconclusive` in `REPORT.md` when someone se
 - **Not measured yet.** Thresholds (`k_stall=4`, `k_idle=2`, budgets) are starting
   points; calibrate them on real runs.
 
-## Worker rules in full (the long form of `beacon/WORKER.md`)
+## Worker rules in full (the long form of `beacon/WORKER.md` and `beacon/WORKER_ALONE.md`)
 
-Setup writes `beacon/WORKER.md` into the worker project's CLAUDE.md between
-`<!-- beacon:worker-rules:begin -->` and `<!-- beacon:worker-rules:end -->`. That block is loaded on every worker
-turn, so it is kept short (at most 4 KB, checked by `tests/beacon/test_worker_rules.py`); it states the same
-rules as the text below, which is their full wording. The token rules (the block's "Tokens" item) came with the
-short form.
+Setup writes two files into the worker project's CLAUDE.md, as one block between
+`<!-- beacon:worker-rules:begin -->` and `<!-- beacon:worker-rules:end -->`:
+
+- `beacon/WORKER.md`: the ledger's rules only (working the ledger, evidence, closing, asking, limits, the human's
+  part), at most 2,200 characters;
+- `beacon/WORKER_ALONE.md`: the token, test and subagent rules, for a worker nobody else gives such rules.
+
+`beacon setup-project DIR --supervised` writes only the first, for a supervisor that brings its own rules for the
+rest. A re-run writes the form its flags ask for; teardown removes either.
+
+The block is loaded on every worker turn, so it is kept short (at most 4 KB in all, checked by
+`tests/beacon/test_worker_rules.py`). The text below is the full wording: "Token rules" of `WORKER_ALONE.md`,
+the rest of `WORKER.md`.
 
 ### Token rules (every worker turn re-reads its whole context)
 

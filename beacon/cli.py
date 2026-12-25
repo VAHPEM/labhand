@@ -301,7 +301,8 @@ def cmd_hooks_config(args):
     print(json.dumps(settings, indent=2))
     print("\n# Merge into <project>/.mcp.json  (the MCP python needs the `mcp` package):")
     print(json.dumps(mcp, indent=2))
-    print(f"\n# Add the worker rules to the project's CLAUDE.md:  see {os.path.join(REPO, 'beacon', 'WORKER.md')}")
+    print(f"\n# Add the worker rules to the project's CLAUDE.md:  see {os.path.join(REPO, 'beacon', 'WORKER.md')} "
+          "and WORKER_ALONE.md next to it")
     print("# Then launch:  BEACON_RUN=<run dir> claude")
 
 
@@ -344,7 +345,8 @@ def cmd_setup_project(args):
     try:
         changes = setup_project(args.project, py, args.mcp_python or py, shared=args.shared,
                                 allow_labhand=args.allow_labhand, dry_run=args.dry_run,
-                                quiet_shell=args.quiet_shell, allow_mac=args.allow_mac)
+                                quiet_shell=args.quiet_shell, allow_mac=args.allow_mac,
+                                supervised=args.supervised)
     except MacCommandError as e:
         print(f"error: {e} (nothing was written)", file=sys.stderr)
         return 2
@@ -585,6 +587,9 @@ def build_parser():
                         "permissions), enabled and its tools pre-approved (mcp__labhand-mac); "
                         "teardown-project removes it. Without the flag the server is not there at all, and a "
                         "re-run without it takes back a grant an earlier setup added")
+    p.add_argument("--supervised", action="store_true",
+                   help="write only the ledger's rules (beacon/WORKER.md) into CLAUDE.md, for a supervisor that "
+                        "gives the worker its own token, test and subagent rules (default: also WORKER_ALONE.md)")
     p.add_argument("--quiet-shell", action="store_true",
                    help="set respondToBashCommands=false: `! .claude/beacon log` output gets no model reply")
     p.add_argument("--dry-run", action="store_true")
