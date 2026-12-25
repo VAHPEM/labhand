@@ -1,7 +1,7 @@
 # labhand tools — the full per-tool tables
 
-Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` keeps one line per
-group. `tests/test_claude_md.py` fails when an MCP tool the server publishes is missing here.
+Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` points
+here. `tests/test_claude_md.py` fails when an MCP tool the server publishes is missing here.
 Linux GUI as text (AT-SPI): `docs/LINUX-UI.md`. UTM power: `docs/UTM.md`; libvirt: `docs/LIBVIRT.md`. Mac host: `docs/MAC-HOST.md`.
 
 ## Common rules

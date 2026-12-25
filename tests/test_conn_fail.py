@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""A connection failure is a VMResult(ok=False), never an exception (CLAUDE.md, design
+"""A connection failure is a VMResult(ok=False), never an exception (docs/DESIGN.md, design
 invariants). Every public tool is wrapped by `labhand._result.public_tool`.
 
 (a) every tool the MCP server publishes, with the SSH connect point failing, returns

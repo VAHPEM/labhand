@@ -218,7 +218,7 @@ Measured on Kali, readable from `/proc/<pid>/cmdline` and `/proc/<pid>/environ` 
 **Mitigation.** The session dir follows `LABHAND_SCRATCH_PREFIX` (`<prefix>ui_<session>`;
 a call uses its own process's dir and falls back to the prefix class only when that dir does
 not exist, so `linux_ui_stop` and the expiry still find a session another process started). **Recommendation (not code):**
-the env marker name is how `linux_ui_stop` finds every process of a session (CLAUDE.md
+the env marker name is how `linux_ui_stop` finds every process of a session (an
 invariant), so renaming it needs a configurable marker read by both start and stop; the
 screen geometry could be randomised among common sizes; the accessibility switches are
 inherent to reading a GUI as text.

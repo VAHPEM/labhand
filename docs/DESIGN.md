@@ -1,6 +1,6 @@
 # labhand — configuration, MCP server, design invariants, VMResult and package map in full
 
-Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` keeps the compressed form.
+Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `.claude/rules/` keeps the short form, one file per area.
 
 ## Configure (once)
 

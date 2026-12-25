@@ -3,7 +3,7 @@
 A Brain reading CLAUDE.md, the README, a skill, a doc or a tool's own error message will try to
 call the tool it names. These tests scan
 
-  * CLAUDE.md, README.md, skills/**/SKILL.md, docs/*.md: every backticked call `name(...)`,
+  * CLAUDE.md, .claude/rules/*.md, README.md, skills/**/SKILL.md, docs/*.md: every backticked call `name(...)`,
     every `mcp__labhand__<tool>`, every `<module>.<name>` of a labhand module, every fully
     qualified `labhand.<module>.<name>`, every name of an import line `from labhand[.<module>]
     import a, b`, and every tool-shaped bare name must resolve to an MCP tool of the server or
@@ -40,6 +40,7 @@ MODULES = ("shell", "windows", "linux", "linux_ui", "jobs", "utm", "remote", "ho
            "images", "safety", "output")
 
 DOC_FILES = ([ROOT / "CLAUDE.md", ROOT / "README.md"]
+             + sorted((ROOT / ".claude" / "rules").glob("*.md"))
              + sorted((ROOT / "skills").glob("**/SKILL.md"))
              + sorted((ROOT / "docs").glob("*.md")))
 

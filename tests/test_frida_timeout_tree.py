@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""win_frida without desktop=True must have a REAL, tree-killing timeout (CLAUDE.md
+"""win_frida without desktop=True must have a REAL, tree-killing timeout (docs/DESIGN.md
 invariant "a killed call never leaves a process running on the VM").
 
 Measured 2026-11-21 on the ARM64 Windows VM before the fix: the non-desktop driver ran under
