@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts a test application, or any command, in the logged-in GNOME session; works from SSH too:
+#     lab-app gtk4|qt6|chromium|electron        lab-app run COMMAND [ARG ...]
+# What it prints: journalctl --user -u lab-app-NAME      Stop it: systemctl --user stop lab-app-NAME
+XDG_RUNTIME_DIR=/run/user/$(id -u); export XDG_RUNTIME_DIR
+A=$HOME/lab-apps name=${1:-}
+case $name in
+    gtk4) set -- python3 -u "$A/gtk4.py" ;;
+    qt6) set -- python3 -u "$A/qt6.py" ;;
+    chromium) set -- /snap/bin/chromium --no-first-run --no-default-browser-check --password-store=basic \
+        --force-renderer-accessibility "file://$A/page.html" ;;
+    electron) set -- /opt/electron/electron --password-store=basic --force-renderer-accessibility "$A/electron" ;;
+    run) shift; [ $# -gt 0 ] && exec systemd-run --user --collect --quiet -- "$@"; set -- run ;;
+esac
+[ "$name" != "${1:-}" ] || { sed -n '2,4s/^# *//p' "$0" >&2; exit 2; }
+exec systemd-run --user --collect --quiet --unit="lab-app-$name" -- "$@"

@@ -4,6 +4,7 @@
 
     lab_setup.py network                        define and start the network `lab` and its filter
     lab_setup.py kali    --image X.qcow2        a Kali machine from the official QEMU image
+    lab_setup.py ubuntu  --image X.img          an Ubuntu machine with GNOME from the official cloud image
     lab_setup.py windows --iso W.iso --payload DIR   a Windows 11 machine from the setup ISO
     lab_setup.py finish  --name NAME            machine off: take away the setup media, put it on `lab`
 
@@ -37,7 +38,7 @@ Wants=network-online.target
 After=network-online.target
 [Service]
 Type=exec
-ExecStart=/bin/sh -c 'mkdir -p /run/labseed && mount -o ro /dev/disk/by-label/LABSEED /run/labseed && exec bash /run/labseed/kali-setup.sh'
+ExecStart=/bin/sh -c 'mkdir -p /run/labseed && mount -o ro /dev/disk/by-label/LABSEED /run/labseed && exec bash /run/labseed/@SCRIPT@'
 """
 SETUP_WANTS = "[Unit]\nWants=lab-setup.service\n"
 
@@ -50,18 +51,19 @@ def virsh(*args):
     return run("virsh", "-c", URI, *args)
 
 
-def smbios_units():
+def smbios_units(script):
     """The setup unit as systemd credentials in SMBIOS strings: systemd (256 or newer) in the guest
-    reads them at boot, so the untouched official image runs our script without a keystroke."""
+    reads them at boot, so the untouched official image runs `script` from the seed ISO without a keystroke."""
     def cred(name, text):
         return f"io.systemd.credential.binary:{name}={base64.b64encode(text.encode()).decode()}"
-    return [cred("systemd.extra-unit.lab-setup.service", SETUP_UNIT),
+    return [cred("systemd.extra-unit.lab-setup.service", SETUP_UNIT.replace("@SCRIPT@", script)),
             cred("systemd.unit-dropin.multi-user.target", SETUP_WANTS)]
 
 
 def domain_xml(name, kind, disk, memory_gb, cpus, network="lab", cdroms=(), oem=(), nvram=None):
     """The libvirt definition of a lab machine: one disk, one network card, VNC on this host only.
-    No shared folder, clipboard, USB redirection, guest agent or vsock (docs/LAB-ISOLATION.md, 3)."""
+    No shared folder, clipboard, USB redirection, guest agent or vsock (docs/LAB-ISOLATION.md, 3).
+    kind: windows, linux, or desktop = linux whose pointer is the USB tablet, not QEMU's VMware mouse."""
     windows = kind == "windows"
     cd = "".join(f"""
     <disk type='file' device='cdrom'>
@@ -79,6 +81,7 @@ def domain_xml(name, kind, disk, memory_gb, cpus, network="lab", cdroms=(), oem=
     <hyperv mode='custom'><relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/>
       <vpindex state='on'/><synic state='on'/><stimer state='on'/><frequencies state='on'/></hyperv>
     <smm state='on'/>""" if windows else ""
+    vmport = "<vmport state='off'/>" if kind == "desktop" else ""
     timer = "<timer name='hypervclock' present='yes'/>" if windows else ""
     tpm = "<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>" if windows else ""
     video = "vga" if windows else "virtio"
@@ -88,7 +91,7 @@ def domain_xml(name, kind, disk, memory_gb, cpus, network="lab", cdroms=(), oem=
   <vcpu>{cpus}</vcpu>
   {sysinfo}
   <os><type arch='x86_64' machine='q35'>hvm</type>{firmware}{smbios}</os>
-  <features><acpi/><apic/>{hyperv}</features>
+  <features><acpi/><apic/>{hyperv}{vmport}</features>
   <cpu mode='host-passthrough'><topology sockets='1' cores='{cpus}' threads='1'/></cpu>
   <clock offset='utc'><timer name='rtc' tickpolicy='catchup'/><timer name='hpet' present='no'/>{timer}</clock>
   <devices>
@@ -253,19 +256,32 @@ def cmd_network(a):
     print(virsh("net-info", "lab"))
 
 
-def cmd_kali(a):
+def linux_machine(a, script, extra, kind="linux", disk_gb=None):
+    """A machine from an official qcow2 image that runs `script` at its first boot; `extra`: more files of
+    this directory for the seed ISO; `disk_gb`: the disk's size when it is not the image's."""
     with new_machine(a.name, [f"{a.name}.qcow2", f"{a.name}-seed.iso"]) as new:
         state = state_dir(a.state)
         pub = ssh_key(state)
         hashed = run("openssl", "passwd", "-6", "-stdin", input=console_password(state, a.name)).strip()
         config = f"LAB_USER='{a.user}'\nLAB_ADDRESS='{a.address}/{PREFIX}'\nLAB_HASH='{hashed}'\n"
-        files = {"kali-setup.sh": os.path.join(HERE, "kali-setup.sh"), "authorized_keys": pub,
-                 "fetch_wheels.py": os.path.join(HERE, "fetch_wheels.py"), "config": config.encode()}
+        files = {name: os.path.join(HERE, name) for name in (script, "lab-common.sh", *extra)}
+        files.update({"authorized_keys": pub, "config": config.encode()})
         disk = new.upload(a.image, f"{a.name}.qcow2", "qcow2")
+        if disk_gb:
+            virsh("vol-resize", "--pool", POOL, f"{a.name}.qcow2", f"{disk_gb}G")
         cd = new.upload(seed_iso(state, a.name, files), f"{a.name}-seed.iso", "raw")
-        save_machine(state, a, "linux", disk, None)
-        new.start(domain_xml(a.name, "linux", disk, a.memory, a.cpus, network="default", cdroms=[cd], oem=smbios_units()))
+        save_machine(state, a, kind, disk, None)
+        new.start(domain_xml(a.name, kind, disk, a.memory, a.cpus, network="default", cdroms=[cd],
+                             oem=smbios_units(script)))
     print(f"{a.name} is setting itself up on the NAT network; its address: virsh net-dhcp-leases default")
+
+
+def cmd_kali(a):
+    linux_machine(a, "kali-setup.sh", ["fetch_wheels.py"])
+
+
+def cmd_ubuntu(a):
+    linux_machine(a, "ubuntu-setup.sh", ["ubuntu-apps"], "desktop", a.disk)
 
 
 def cmd_windows(a):
@@ -329,17 +345,20 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("network").set_defaults(run=cmd_network)
-    k, w, f = sub.add_parser("kali"), sub.add_parser("windows"), sub.add_parser("finish")
-    for s, func, name in ((k, cmd_kali, "lab-kali"), (w, cmd_windows, "lab-win11"), (f, cmd_finish, None)):
+    k, u, w, f = (sub.add_parser(name) for name in ("kali", "ubuntu", "windows", "finish"))
+    for s, func, name in ((k, cmd_kali, "lab-kali"), (u, cmd_ubuntu, "lab-ubuntu"),
+                          (w, cmd_windows, "lab-win11"), (f, cmd_finish, None)):
         s.set_defaults(run=func)
         s.add_argument("--state", default="~/lab-setup")
         s.add_argument("--name", default=name, required=name is None)
-    for s, address, memory, cpus in ((k, "10.77.0.10", 8, 4), (w, "10.77.0.11", 12, 6)):
+    for s, address, memory, cpus in ((k, "10.77.0.10", 8, 4), (u, "10.77.0.12", 8, 4), (w, "10.77.0.11", 12, 6)):
         s.add_argument("--user", default="analyst")
         s.add_argument("--address", default=address)
         s.add_argument("--memory", type=int, default=memory, help="GiB")
         s.add_argument("--cpus", type=int, default=cpus)
     k.add_argument("--image", required=True, help="the .qcow2 from Kali's QEMU archive, signature checked")
+    u.add_argument("--image", required=True, help="Ubuntu's server cloud image (.img), signature checked")
+    u.add_argument("--disk", type=int, default=40, help="GiB, grows as needed")
     w.add_argument("--iso", required=True)
     w.add_argument("--payload", required=True, help="drivers/ wheels/ python.exe openssh.msi x64dbg.zip")
     w.add_argument("--edition", default="Windows 11 Pro", help="a name from the ISO's install.wim")

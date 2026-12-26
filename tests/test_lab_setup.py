@@ -32,7 +32,7 @@ def _read(name):
         return fh.read()
 
 
-@pytest.mark.parametrize("kind", ["linux", "windows"])
+@pytest.mark.parametrize("kind", ["linux", "desktop", "windows"])
 def test_lab_setup_final_definition_is_isolated(kind):
     root = ET.fromstring(lab.domain_xml("m", kind, "/d.qcow2", 8, 4, nvram="/m_VARS.fd" if kind == "windows" else None))
     nics = root.findall("./devices/interface")
@@ -47,11 +47,17 @@ def test_lab_setup_final_definition_is_isolated(kind):
 
 def test_lab_setup_definitions_work_with_labhand_sessions_and_snapshots():
     from labhand import _libvirt
-    for kind, nvram in (("linux", None), ("windows", "/x/m_VARS.fd")):
+    for kind, nvram in (("linux", None), ("desktop", None), ("windows", "/x/m_VARS.fd")):
         xml = lab.domain_xml("m", kind, "/d.qcow2", 8, 4, nvram=nvram)
         session = ET.fromstring(_libvirt.session_xml(xml))      # raises Refused if something would be kept
         assert session.find("./devices/disk/transient") is not None
         assert ET.fromstring(xml).find("./devices/disk/driver").get("type") == "qcow2"
+
+
+def test_lab_setup_only_the_desktop_machine_loses_the_vmware_mouse():
+    for kind, state in (("linux", None), ("windows", None), ("desktop", "off")):
+        vmport = ET.fromstring(lab.domain_xml("m", kind, "/d", 8, 4)).find("./features/vmport")
+        assert (vmport.get("state") if vmport is not None else None) == state
 
 
 def test_lab_setup_windows_has_secure_boot_and_tpm():
@@ -61,13 +67,15 @@ def test_lab_setup_windows_has_secure_boot_and_tpm():
     assert len([d for d in root.findall("./devices/disk") if d.get("device") == "cdrom"]) == 2
 
 
-def test_lab_setup_kali_first_boot_unit_travels_in_smbios_strings():
+@pytest.mark.parametrize("script", ["kali-setup.sh", "ubuntu-setup.sh"])
+def test_lab_setup_first_boot_unit_travels_in_smbios_strings(script):
     import base64
-    root = ET.fromstring(lab.domain_xml("k", "linux", "/d", 8, 4, network="default", oem=lab.smbios_units()))
+    root = ET.fromstring(lab.domain_xml("k", "linux", "/d", 8, 4, network="default", oem=lab.smbios_units(script)))
     entries = [e.text for e in root.findall("./sysinfo/oemStrings/entry")]
     names = [e.split(":", 1)[1].split("=", 1)[0] for e in entries]
     assert names == ["systemd.extra-unit.lab-setup.service", "systemd.unit-dropin.multi-user.target"]
-    assert "kali-setup.sh" in base64.b64decode(entries[0].split("=", 1)[1]).decode()
+    unit = base64.b64decode(entries[0].split("=", 1)[1]).decode()
+    assert f"/run/labseed/{script}'" in unit and "@" not in unit
     assert root.find("./os/smbios").get("mode") == "sysinfo"
 
 
@@ -121,7 +129,8 @@ def test_lab_setup_filter_drops_subnet_broadcast():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="bash")
 def test_lab_setup_shell_scripts_parse_and_firewall_needs_root():
-    for name in ("lab-firewall.sh", "test-firewall.sh", "kali-setup.sh"):
+    for name in ("lab-firewall.sh", "test-firewall.sh", "lab-common.sh", "kali-setup.sh", "ubuntu-setup.sh",
+                 "ubuntu-apps/lab-app"):
         subprocess.run(["bash", "-n", os.path.join(LAB, name)], check=True)
     script = os.path.join(LAB, "lab-firewall.sh")
     rules = subprocess.run(["bash", script, "print"], capture_output=True, text=True, check=True).stdout
@@ -228,17 +237,17 @@ def test_lab_setup_windows_refuses_existing_machine_before_uploading(tmp_path, m
     assert not fake.did("vol-create-as", "vol-upload", "vol-delete", "define", "undefine", "start")
 
 
-@pytest.mark.parametrize("there", [{"machines": ["lab-kali", "lab-win11"]},
-                                   {"volumes": ["lab-kali.qcow2", "lab-win11.qcow2"]}])
+@pytest.mark.parametrize("there", [{"machines": ["lab-kali", "lab-ubuntu", "lab-win11"]},
+                                   {"volumes": ["lab-kali.qcow2", "lab-ubuntu.qcow2", "lab-win11.qcow2"]}])
 @pytest.mark.parametrize("exists", [True, False])
-@pytest.mark.parametrize("machine", ["kali", "windows"])
+@pytest.mark.parametrize("machine", ["kali", "ubuntu", "windows"])
 def test_lab_setup_refusal_leaves_the_state_directory_alone(tmp_path, monkeypatch, machine, exists, there):
     FakeLibvirt(**there).install(monkeypatch)
     monkeypatch.setattr(lab, "state_dir", lambda path: os.makedirs(path, exist_ok=True) or path)    # as the real one
     state = tmp_path / "empty-state"
     if exists:
         state.mkdir()
-    source = ["--image", str(tmp_path / "i")] if machine == "kali" else ["--iso", str(tmp_path / "i"),
+    source = ["--image", str(tmp_path / "i")] if machine != "windows" else ["--iso", str(tmp_path / "i"),
                                                                         "--payload", str(tmp_path)]
     with pytest.raises(SystemExit, match="exists already.*Nothing was changed"):
         lab.main([machine, *source, "--state", str(state)])
@@ -258,6 +267,47 @@ def test_lab_setup_windows_creates_the_machine(tmp_path, monkeypatch):
     lab.main(_windows_args(tmp_path))
     assert fake.machines == {"lab-win11"} and fake.did("start") and not fake.did("vol-delete", "undefine")
     assert fake.volumes == {"lab-win11.qcow2", "lab-win11_VARS.fd", "lab-win11-seed.iso", "lab-win11-setup.iso"}
+
+
+def _linux_args(tmp_path, machine):
+    for name in ("i.img", "labhand_ed25519", "labhand_ed25519.pub"):
+        (tmp_path / name).write_text("x")
+    return [machine, "--image", str(tmp_path / "i.img"), "--state", str(tmp_path)]
+
+
+@pytest.mark.parametrize("machine, script, size", [("kali", "kali-setup.sh", None), ("ubuntu", "ubuntu-setup.sh", "40G")])
+def test_lab_setup_linux_machine_gets_its_script_disk_and_limits(tmp_path, monkeypatch, machine, script, size):
+    fake = FakeLibvirt().install(monkeypatch)
+    seed, defined = {}, []
+    real_seed, real_define = lab.seed_iso, lab.define
+    monkeypatch.setattr(lab, "seed_iso", lambda state, name, files: seed.update(files) or real_seed(state, name, files))
+    monkeypatch.setattr(lab, "define", lambda xml, *a: defined.append(xml) or real_define(xml, *a))
+    lab.main(_linux_args(tmp_path, machine))
+    assert fake.volumes == {f"lab-{machine}.qcow2", f"lab-{machine}-seed.iso"} and fake.did("start")
+    assert {script, "lab-common.sh", "authorized_keys", "config"} <= set(seed)
+    sourced = re.findall(r'\$SEED/([\w.-]+)', _read(script) + _read("lab-common.sh"))
+    assert set(sourced) <= set(seed)                    # all that the scripts read is on the ISO
+    assert [c[-1] for c in fake.calls if c[3:4] == ("vol-resize",)] == ([size] if size else [])
+    root = ET.fromstring(defined[0])
+    assert (root.find("./features/vmport") is not None) == (machine == "ubuntu")
+    assert (root.findtext("memory"), root.findtext("vcpu")) == ("8", "4")
+    assert root.find("./devices/interface/source").get("network") == "default"      # only until `finish`
+
+
+@pytest.mark.parametrize("fail", ["vol-upload", "vol-resize", "define", "start"])
+def test_lab_setup_ubuntu_takes_back_what_a_failed_run_created(tmp_path, monkeypatch, fail):
+    fake = FakeLibvirt(volumes=["other.qcow2"], machines=["other"], fail=fail).install(monkeypatch)
+    with pytest.raises(subprocess.CalledProcessError):
+        lab.main(_linux_args(tmp_path, "ubuntu"))
+    assert fake.volumes == {"other.qcow2"} and fake.machines == {"other"}
+
+
+def test_lab_setup_ubuntu_pins_what_it_fetches():
+    text = _read("ubuntu-setup.sh")
+    for name in ("DESKWRIGHT", "CUL"):
+        assert re.search(rf'^{name}="https://github\.com/\S+ [0-9a-f]{{40}} v\S+ (Apache-2\.0|MIT)"$', text, re.M), name
+    assert re.search(r"^ELECTRON_SHA=[0-9a-f]{64}$", text, re.M) and "sha256sum -c" in text
+    assert "systemctl disable --now ssh.socket" in text     # isolation_check.py needs port 22 free
 
 
 def test_lab_setup_network_starts_a_stopped_network(monkeypatch):
