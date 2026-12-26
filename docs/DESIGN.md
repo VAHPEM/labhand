@@ -159,6 +159,13 @@ modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<n
 `tests/test_windows_split.py`), `linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `utm.py` (VM power, disposable sessions; `_libvirt.py` = its `virsh` backend), `images.py`, `output.py` (per-call spill files),
 `safety.py`, `_result.py` (`VMResult`, `set_matcher`), `config.py`, `mcp_server.py`.
 
+`labhand/desktop/`: the separate MCP server `labhand-desktop` (`docs/DESKTOP.md`), which imports none of the modules above.
+`server.py` (the tools), `session.py` (starts, asks and ends a session; every failure becomes an answer), `lines.py` (a
+child process spoken to in JSON lines, with time limits), `limits.py` (settings, free memory and processes), `watcher.py`
+(owns the session and outlives the server), `helper.py` (inside the session, system Python: trees, refs, actions, texts),
+`atspi.py` (AT-SPI over D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes,
+removes folders).
+
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,
 hand-edited markdown (`binary-analysis`: the analysis discipline R1-R10 and technique
 notes; `vuln-research`: memory-safety triage). `python skills/sync.py` copies them to

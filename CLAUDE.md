@@ -14,6 +14,7 @@ Kali Linux VM and a Windows VM. Every function runs something on a machine and r
 - `labhand/`: the library. Calls and their arguments: `docs/TOOLS.md`. Settings, `VMResult`, design and a list of
   the modules: `docs/DESIGN.md`.
 - `labhand/mcp_server.py`: the same tools as the MCP server `labhand` (command `labhand-mcp`).
+- `labhand/desktop/`: another MCP server, `labhand-desktop`: a hidden GNOME session on this machine. `docs/DESKTOP.md`.
 - `beacon/`: the supervisor. `beacon/README.md`.
 - `skills/`: the agent skills. The copies in `.claude/skills/` are generated.
 - `scripts/lab/`: builds the lab on a Linux host. `docs/LAB-SETUP.md`.
