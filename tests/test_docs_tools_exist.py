@@ -3,7 +3,7 @@
 A Brain reading CLAUDE.md, the README, a skill, a doc or a tool's own error message will try to
 call the tool it names. These tests scan
 
-  * CLAUDE.md, .claude/rules/*.md, README.md, skills/**/SKILL.md, docs/*.md: every backticked call `name(...)`,
+  * CLAUDE.md, .claude/rules/*.md, README.md, skills/**/SKILL.md, docs/ and macos/ (*.md): every backticked call `name(...)`,
     every `mcp__labhand__<tool>`, every `<module>.<name>` of a labhand module, every fully
     qualified `labhand.<module>.<name>`, every name of an import line `from labhand[.<module>]
     import a, b`, and every tool-shaped bare name must resolve to an MCP tool of the server or
@@ -19,7 +19,7 @@ call the tool it names. These tests scan
     names that are not labhand tools (Cua Driver tools `get_window_state`/`set_value`, beacon's
     tools, parameter names `max_minutes`/`script_args`, error codes); none of them starts with a
     labhand tool's first word except Cua's `run_steps`, which is allow-listed below;
-  * the user-facing strings of labhand/*.py (string literals that are not docstrings): none
+  * the user-facing strings of labhand/**/*.py (string literals that are not docstrings): none
     may name one of the tools A16 found that never existed in labhand (`extract`, `triage`,
     `author_and_run`, `pdf_pages`, `pe_overview`, `peek`). On main windows.py said
     "(triage/extract do this)", "extract(...) it (WIM/zip/7z) first" and
@@ -42,7 +42,8 @@ MODULES = ("shell", "windows", "linux", "linux_ui", "jobs", "utm", "remote", "ho
 DOC_FILES = ([ROOT / "CLAUDE.md", ROOT / "README.md"]
              + sorted((ROOT / ".claude" / "rules").glob("*.md"))
              + sorted((ROOT / "skills").glob("**/SKILL.md"))
-             + sorted((ROOT / "docs").glob("*.md")))
+             + sorted((ROOT / "docs").glob("**/*.md"))
+             + sorted((ROOT / "macos").glob("**/*.md")))
 
 # names that look like calls / module attributes in the docs but are not labhand's
 NOT_LABHAND = {
@@ -78,15 +79,16 @@ def _package_names():
 
 
 def _resolves_attr(mod, attr):
-    if mod == "labhand":
-        if hasattr(labhand, attr):
-            return True
-        try:
-            importlib.import_module("labhand." + attr)
-            return True
-        except ImportError:
-            return False
-    return hasattr(importlib.import_module("labhand." + mod), attr)
+    """True if `labhand.<mod>` (or labhand itself) has `attr`: a name, or a module of a package, which is
+    an attribute only once something imported it. mod may be dotted (`macos.utmctl`)."""
+    full = "labhand" if mod == "labhand" else "labhand." + mod
+    if hasattr(importlib.import_module(full), attr):
+        return True
+    try:
+        importlib.import_module(f"{full}.{attr}")
+        return True
+    except ImportError:
+        return False
 
 
 def _tool_prefixes():
@@ -108,13 +110,12 @@ def doc_tool_refs(text, prefixes=None):
         for m in re.finditer(rf"(?<![\w.])({mods})\.([A-Za-z_]\w*)\b(?!\.)", line):
             if m.group(2) not in ("py", "md"):
                 refs.append(("attr", m.group(1) + "." + m.group(2), i))
-        # labhand.<module>.<name> (the pattern above skips both halves of it)
-        for m in re.finditer(r"(?<![\w.])labhand\.([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b(?!\.\w)",
-                             line):
-            if m.group(2) not in ("py", "md"):
-                refs.append(("qual", f"labhand.{m.group(1)}.{m.group(2)}", i))
-        # from labhand[.<module>] import a, b as c
-        m = re.search(r"\bfrom\s+labhand(?:\.(\w+))?\s+import\s+\(?([\w\s,]+)", line)
+        # labhand.<module>.<name>, labhand.<package>.<module>.<name> (the pattern above skips them)
+        for m in re.finditer(r"(?<![\w.])labhand((?:\.[A-Za-z_]\w*){2,})\b(?!\.\w)", line):
+            if m.group(1).rsplit(".", 1)[1] not in ("py", "md"):
+                refs.append(("qual", "labhand" + m.group(1), i))
+        # from labhand[.<module>[.<module>]] import a, b as c
+        m = re.search(r"\bfrom\s+labhand(?:\.([\w.]+))?\s+import\s+\(?([\w\s,]+)", line)
         if m:
             for part in m.group(2).split(","):
                 words = part.split()
@@ -143,7 +144,7 @@ def missing_in_docs(text, tools, package):
         elif kind == "attr":
             ok = _resolves_attr(*name.split(".", 1))
         elif kind == "qual":
-            mod, attr = name.split(".")[1:]
+            mod, attr = name.split(".", 1)[1].rsplit(".", 1)
             try:
                 ok = _resolves_attr(mod, attr)
             except ImportError:
@@ -186,8 +187,8 @@ def test_docs_tools_exist_in_docs(path):
     assert not bad, f"{path.relative_to(ROOT)} names tools that do not exist: {bad}"
 
 
-@pytest.mark.parametrize("path", sorted((ROOT / "labhand").glob("*.py")),
-                         ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted((ROOT / "labhand").glob("**/*.py")),
+                         ids=lambda p: str(p.relative_to(ROOT / "labhand")))
 def test_docs_tools_exist_in_messages(path):
     hits = phantom_messages(path.read_text(encoding="utf-8"))
     assert not hits, f"{path.name}: message names a tool labhand does not have: {hits}"
@@ -235,6 +236,17 @@ def test_docs_scanner_forms_fully_qualified():
     assert _bad("labhand.shell.run_cmd, labhand.jobs.job_poll, "
                 "`labhand._result.public_tool`, labhand.utm.vm_stop., "
                 "`labhand/shell.py`, see labhand.windows.py") == []
+
+
+def test_docs_scanner_forms_subpackage():
+    """labhand.macos: its modules resolve whether or not something imported them, phantoms do not."""
+    assert _bad("`labhand.macos._utm_launchd`, labhand.macos.utmctl.utmctl_path, "
+                "labhand.macos._utm_launchd.py") == []
+    assert _bad("from labhand.macos.utmctl import utmctl_path") == []
+    assert _bad("labhand.macos.nosuch and labhand.macos.utmctl.peekz") == [
+        "labhand.macos.nosuch", "labhand.macos.utmctl.peekz"]
+    assert _bad("from labhand.macos import nosuch") == ["nosuch"]
+    assert _bad("from labhand.macos.utmctl import peekz") == ["peekz"]
 
 
 def test_docs_scanner_forms_import_line():

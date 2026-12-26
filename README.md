@@ -125,7 +125,7 @@ task-specific bit.
 | Linux: debug | `linux.linux_gdb` (gdb-python, ASLR off, fixed PIE base) |
 | Linux: capability triage | `linux.linux_capa` (runs `capa` on a sample), `linux.linux_yara` (runs `yara <rules> <target>`); raw output only, the Brain interprets; a missing tool comes back as the raw error, never auto-installed |
 | Background jobs | `jobs.job_start`, `jobs.job_poll` |
-| VM power (local: `utmctl`, or `virsh` for a libvirt host, see `docs/LIBVIRT.md`; building the VMs: `docs/LAB-SETUP.md`) | `utm.vm_status`, `vm_start` (optionally `disposable`), `vm_stop`, `vm_revert` (fresh disposable session), `vm_snapshot` (UTM: needs >= 5.0.6 + macOS 26, refused before) |
+| VM power (local: `utmctl`, or `virsh` for a libvirt host, see `docs/LIBVIRT.md`; building the VMs: `docs/LAB-SETUP.md`) | `utm.vm_status`, `vm_start` (optionally `disposable`), `vm_stop`, `vm_revert` (fresh disposable session), `vm_snapshot` |
 
 Three tools take an extra parameter that the Brain fills (the only coupling points
 that were refactored out of the tool bodies):
@@ -187,10 +187,7 @@ refuses only three disk-wrecking commands (recursive delete of `/`, `mkfs` / `di
 `format X:`); the boundary is the lab's network isolation
 ([docs/LAB-ISOLATION.md](docs/LAB-ISOLATION.md)).
 
-The lab Mac itself is a second, separate MCP server, `labhand-mac`: [Cua Driver](https://github.com/trycua/cua)
-(MIT) pinned to `cua-driver-rs-v0.53.2`, installed and checked by
-`scripts/install_cua_driver.py`. Install, permissions, tool budget and the
-`LABHAND_MAC_MCP_COMMAND` argv: [docs/MAC-HOST.md](docs/MAC-HOST.md).
+A Mac as the lab host (UTM, control of the Mac itself): [macos/README.md](macos/README.md).
 
 ## Skills
 

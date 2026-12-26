@@ -1,22 +1,8 @@
 # UTM power & disposable sessions — `labhand.utm`
 
-Runs `utmctl` on the Mac, not over SSH. Moved here from `CLAUDE.md` (2026-11-23) with the same facts.
-
-Needs `<NAME>_UTM_VM` in the inventory. Refuses to stop a host with a RUNNING job.
-| call | does |
-|---|---|
-| `vm_status(host)` | `started` / `stopped` / ... of the host's UTM VM. |
-| `vm_start(host, disposable=False, timeout=300)` | start; `disposable=True` = every disk write of the session is discarded at stop. Waits for SSH. |
-| `vm_stop(host, how="request", timeout=180)` | `request`: clean shutdown (guest asked over SSH + ACPI), fails rather than forcing; `force` (after `sync`), `kill`. |
-| `vm_revert(host)` | stop + start a fresh disposable session on the saved disk. |
-| `vm_snapshot(action, host, name)` | `list/create/restore/delete` over `utmctl snapshot` once UTM >= 5.0.6 (+ macOS 26 for QEMU); refused with that reason before; restore/delete only labhand's own snapshots. |
-A clean stop needs the guest: Windows `shutdown /s`; Kali ignores the ACPI button
-(xfce) and shuts down through its passwordless `sudo -n /usr/bin/systemctl poweroff`
-rule (`/etc/sudoers.d/labhand-power`, exact line and install steps in
-`docs/LAB-ISOLATION.md`). `vm_revert` powers off only a disposable session labhand started in
-the guest's current boot; a successful stop forgets the session, so any session labhand
-did not start counts as unknown and gets the clean request. Windows after a restart sits at the logon screen until someone logs on,
-and the `win_*` GUI tools need that logon.
+Runs `utmctl` on the Mac, not over SSH (`labhand/macos/utmctl.py`). Needs `<NAME>_UTM_VM` in the inventory. The calls
+and the clean stop are the same as for libvirt: `docs/TOOLS.md`. `vm_snapshot` works once UTM >= 5.0.6 (+ macOS 26 for
+QEMU) and is refused with that reason before. How the VMs are isolated: `macos/docs/LAB-ISOLATION.md`.
 
 ## utmctl and macOS Automation (OSStatus -1743): the launchd route
 
@@ -34,7 +20,7 @@ entitlement, so tccd denies without a prompt and never lists node in System Sett
 "Virtual machine not found". Granting Terminal or Claude does nothing; detaching (ppid 1) keeps the
 responsible process.
 
-**Route.** `labhand._utm_launchd` runs every utmctl call (status, start, stop, list, snapshot, ...)
+**Route.** `labhand.macos._utm_launchd` runs every utmctl call (status, start, stop, list, snapshot, ...)
 as a transient job that launchd starts in the GUI domain: a throw-away plist in a temp dir
 (`RunAtLoad`, no `KeepAlive`, label `com.labhand.utmctl.<pid>.<ns>.<rand>`), `launchctl bootstrap
 gui/<uid>`, poll `launchctl print` for the exit code, stdout + stderr read from files, then always
@@ -70,4 +56,4 @@ fix. `LABHAND_LAUNCHCTL` overrides the launchctl path (tests).
 `responsible=... /usr/local/bin/node` = a direct call from a node tree (route not used: check
 `launchctl print gui/$(id -u)` works in this session); `responsible=com.utmapp.utmctl` denied =
 allow utmctl > UTM in System Settings > Privacy & Security > Automation. Tests:
-`tests/test_utm_launchd.py` (fake launchctl / utmctl); live: `vm_status('kali')` from a node tree.
+`macos/tests/test_utm_launchd.py` (fake launchctl / utmctl); live: `vm_status('kali')` from a node tree.

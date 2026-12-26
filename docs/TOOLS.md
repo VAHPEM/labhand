@@ -2,7 +2,7 @@
 
 Moved here from `CLAUDE.md` (2026-11-23) with the same facts; `CLAUDE.md` points
 here. `tests/test_claude_md.py` fails when an MCP tool the server publishes is missing here.
-Linux GUI as text (AT-SPI): `docs/LINUX-UI.md`. UTM power: `docs/UTM.md`; libvirt: `docs/LIBVIRT.md`. Mac host: `docs/MAC-HOST.md`.
+Linux GUI as text (AT-SPI): `docs/LINUX-UI.md`. libvirt: `docs/LIBVIRT.md`. The macOS part (UTM, the Mac host): `macos/README.md`.
 
 ## Common rules
 
@@ -55,14 +55,26 @@ connection. Every `win_*` / `linux_*` call below also takes `host=None`.
 ### Linux GUI as text (AT-SPI) — `labhand.linux_ui`
 `linux_ui_start`, `linux_ui_tree`, `linux_ui_click`, `linux_ui_type`, `linux_ui_screenshot`, `linux_ui_stop`: full table, switches, blind spots and limits in `docs/LINUX-UI.md`.
 
-### UTM power & disposable sessions — `labhand.utm`
-`vm_status`, `vm_start`, `vm_stop`, `vm_revert`, `vm_snapshot`: full table and the clean-stop notes in `docs/UTM.md`. A host with `<NAME>_LIBVIRT_VM` runs in libvirt: the same calls through `virsh`, `docs/LIBVIRT.md`.
+### VM power & disposable sessions — `labhand.utm`
+Runs on this machine, not over SSH: `virsh` for a host with `<NAME>_LIBVIRT_VM` (`docs/LIBVIRT.md`), `utmctl` for one with
+`<NAME>_UTM_VM` (`macos/docs/UTM.md`). Refuses to stop a host with a RUNNING job.
+
+| call | does |
+|---|---|
+| `vm_status(host)` | `started` / `stopped` / ... of the host's VM. |
+| `vm_start(host, disposable=False, timeout=300)` | start; `disposable=True` = every disk write of the session is discarded at stop. Waits for SSH. |
+| `vm_stop(host, how="request", timeout=180)` | `request`: clean shutdown (guest asked over SSH + ACPI), fails rather than forcing; `force` (after `sync`), `kill`. |
+| `vm_revert(host)` | stop + start a fresh disposable session on the saved disk. |
+| `vm_snapshot(action, host, name)` | `list/create/restore/delete`; restore/delete only labhand's own snapshots. |
+
+A clean stop needs the guest: Windows `shutdown /s`; Kali ignores the ACPI button (xfce) and shuts down through its
+passwordless `sudo -n /usr/bin/systemctl poweroff` rule (`/etc/sudoers.d/labhand-power`, exact line and install steps in
+`docs/LAB-ISOLATION.md`). `vm_revert` powers off only a disposable session labhand started in the guest's current boot; a
+successful stop forgets the session, so any session labhand did not start counts as unknown and gets the clean request.
+Windows after a restart sits at the logon screen until someone logs on, and the `win_*` GUI tools need that logon.
 
 ### Background jobs — `labhand.jobs`
 | call | does |
 |---|---|
 | `job_start(name, command=None, script=None, host=None, python=None, truncated=False)` | start work in the background, return immediately with a pid. |
 | `job_poll(name=None, tail=40, grep=None, stop=False, host=None)` | check / tail / `grep` / `stop` a job (omit `name` to list all). |
-
-### Mac host
-Cua Driver behind the `labhand-mac` MCP server: `docs/MAC-HOST.md` (the summary that stood in CLAUDE.md is its last section).

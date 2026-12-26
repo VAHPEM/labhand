@@ -10,7 +10,7 @@ description: >-
 # Driving the lab Mac (`labhand-mac` = Cua Driver 0.53.2)
 
 You get the tools only when ccbridge started you with `--allow-mac`; they are named
-`mcp__labhand-mac__<tool>`. Background guide and numbers: `docs/MAC-HOST.md`.
+`mcp__labhand-mac__<tool>`. Background guide and numbers: `macos/docs/MAC-HOST.md`.
 
 ## Before you start
 
@@ -159,13 +159,13 @@ Action ladder, one rung at a time, checking state between rungs:
   pid `hotkey`; if it is frontmost, `hotkey ["cmd","q"]` with `scope:"desktop"` quits it, else
   only `kill_app` (SIGKILL) is left. Calculator quits with its last window.
 - Do not stop the Cua daemon, change its config, or run `cua-driver update`; updates go
-  through `scripts/install_cua_driver.py` only.
+  through `macos/scripts/install_cua_driver.py` only.
 - Report what you opened and closed, and anything left open with the reason.
 
 ## When something is off
 
 - Tools missing or `permission` errors: `cua-driver permissions status --json` /
-  `python scripts/install_cua_driver.py --check` (read-only). Granting permissions is for
+  `python macos/scripts/install_cua_driver.py --check` (read-only). Granting permissions is for
   a person (`cua-driver permissions grant`); never change TCC yourself.
 - `degraded_reason: screen_locked`: the Mac is locked; stop and report, do not type.
 - Probing cursor / frontmost app yourself: `/usr/bin/python3` has no PyObjC (`No module

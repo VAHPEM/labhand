@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""scripts/install_cua_driver.py with fakes for network, codesign/spctl/ditto/lsregister and
+"""macos/scripts/install_cua_driver.py with fakes for network, codesign/spctl/ditto/lsregister and
 cua-driver: nothing here downloads, installs or runs the real Cua Driver."""
 import hashlib
 import importlib.util
@@ -14,7 +14,7 @@ import tarfile
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent           # macos/
 _spec = importlib.util.spec_from_file_location("install_cua_driver",
                                                ROOT / "scripts" / "install_cua_driver.py")
 inst = importlib.util.module_from_spec(_spec)

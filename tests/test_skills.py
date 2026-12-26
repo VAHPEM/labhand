@@ -9,6 +9,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "skills"
+MAC_SKILLS = ROOT / "macos" / "skills"           # not synced: only for a Mac
 
 _spec = importlib.util.spec_from_file_location("skills_sync", SKILLS / "sync.py")
 sync = importlib.util.module_from_spec(_spec)
@@ -28,8 +29,14 @@ def test_no_skill_source_left_inside_the_package_or_scripts():
     assert not (ROOT / "scripts" / "gen_skill.py").exists()
     hits = [p for p in ROOT.rglob("SKILL.md")
             if not {".git", "research", ".claude"} & set(p.relative_to(ROOT).parts)
-            and p.parent.parent != SKILLS]
+            and p.parent.parent not in (SKILLS, MAC_SKILLS)]
     assert hits == []
+
+
+def test_the_macos_skill_is_valid_and_not_synced():
+    assert sync.skill_names(str(MAC_SKILLS)) == ["mac-host"]
+    assert "mac-host" not in sync.skill_names(str(SKILLS))
+    assert not (ROOT / ".claude" / "skills" / "mac-host").exists()
 
 
 def test_binary_analysis_keeps_every_rule():

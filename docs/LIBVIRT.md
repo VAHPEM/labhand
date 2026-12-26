@@ -1,7 +1,7 @@
 # libvirt power & disposable sessions — `labhand.utm` on a Linux host
 
 `vm_status`, `vm_start`, `vm_stop`, `vm_revert` and `vm_snapshot` work for a VM in libvirt with the same
-calls, results and refusals as for UTM (`docs/UTM.md`). `labhand/utm.py` keeps the one flow (job checks,
+calls, results and refusals as in `docs/TOOLS.md`. `labhand/utm.py` keeps the one flow (job checks,
 clean stop, sessions, own snapshots only); `labhand/_libvirt.py` runs `virsh` on this machine, arguments
 as a list, no shell. Network, clipboard, USB: `docs/LAB-ISOLATION.md`, libvirt part.
 To build Kali and Windows 11 machines from nothing: `docs/LAB-SETUP.md`.

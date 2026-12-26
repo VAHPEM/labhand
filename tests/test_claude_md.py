@@ -26,8 +26,10 @@ BEACON_BLOCK = re.compile(r"<!-- beacon:worker-rules:begin -->.*?<!-- beacon:wor
                           re.S)
 # a backticked token that looks like a repo path: starts with a top-level repo dir, or is a
 # root-level file name with a doc / code / config extension
-_TOP = ("labhand/", "docs/", "tests/", "skills/", "scripts/", ".claude/")
+_TOP = ("labhand/", "docs/", "tests/", "skills/", "scripts/", ".claude/", "macos/", "beacon/")
 _PATHLIKE = re.compile(r"`([^`\s]+)`")
+# git-ignored files a page may name although a clean checkout does not have them; exact names only
+_LOCAL_FILES = frozenset({".claude/settings.local.json"})
 
 
 def _claude_md():
@@ -48,7 +50,10 @@ def _named_paths(text):
 def _resolve(tok):
     """A token names a path that exists: as written from the repo root, or (a bare file name
     in a sentence about one package dir) under labhand/ or docs/. A `<placeholder>` part
-    (`skills/<name>/SKILL.md`) must match at least one existing path."""
+    (`skills/<name>/SKILL.md`) must match at least one existing path. A file of _LOCAL_FILES
+    counts as existing, so the answer is the same in a clean checkout."""
+    if tok in _LOCAL_FILES:
+        return True
     if "<" in tok:
         return any(ROOT.glob(re.sub(r"<[^>]*>", "*", tok)))
     if (ROOT / tok).exists():
@@ -84,12 +89,31 @@ def test_claude_md_path_scanner_catches_missing():
     assert _resolve("skills/<name>/SKILL.md") and not _resolve("skills/<name>/NOPE.md")
 
 
+def test_local_files_resolve_without_being_there(tmp_path, monkeypatch):
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert not [p for p in _LOCAL_FILES if p not in ignored]
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)             # an empty checkout
+    assert all(_resolve(p) for p in _LOCAL_FILES)
+    assert not _resolve(".claude/settings.invented.json") and not _resolve(".claude/NOPE.md")
+
+
 def test_claude_md_names_split_docs():
     text = _claude_md()
-    for doc in ("docs/TOOLS.md", "docs/LINUX-UI.md", "docs/UTM.md", "docs/DESIGN.md",
-                "docs/MAC-HOST.md", "docs/LAB-ISOLATION.md", "docs/LAB-FINGERPRINTS.md"):
+    for doc in ("docs/TOOLS.md", "docs/LINUX-UI.md", "docs/LIBVIRT.md", "docs/DESIGN.md",
+                "macos/README.md", "docs/LAB-ISOLATION.md", "docs/LAB-FINGERPRINTS.md"):
         assert f"`{doc}`" in text or doc.split("/")[1] in text, doc
         assert (ROOT / doc).is_file(), doc
+
+
+def test_macos_readme_names_every_macos_doc_and_only_real_paths():
+    text = (ROOT / "macos" / "README.md").read_text(encoding="utf-8")
+    docs = sorted((ROOT / "macos" / "docs").glob("*.md"))
+    assert {"MAC-HOST.md", "UTM.md"} <= {d.name for d in docs}
+    assert not [d.name for d in docs if f"`macos/docs/{d.name}`" not in text]
+    for page in [ROOT / "macos" / "README.md", *docs, *(ROOT / "macos" / "skills").glob("*/SKILL.md")]:
+        missing = [p for p in _named_paths(page.read_text(encoding="utf-8")) if "/" in p and not _resolve(p)
+                   and not p.startswith("docs/content/")]            # a path in Cua Driver's own repository
+        assert not missing, f"{page.name} names paths that do not exist: {missing}"
 
 
 def _mcp_tools():
@@ -99,8 +123,7 @@ def _mcp_tools():
 
 def test_claude_md_every_mcp_tool_in_tools_doc():
     docs = {p: p.read_text(encoding="utf-8")
-            for p in (ROOT / "docs" / "TOOLS.md", ROOT / "docs" / "LINUX-UI.md",
-                      ROOT / "docs" / "UTM.md")}
+            for p in (ROOT / "docs" / "TOOLS.md", ROOT / "docs" / "LINUX-UI.md")}
     tools_md = docs[ROOT / "docs" / "TOOLS.md"]
     full = "\n".join(docs.values())
     tools = _mcp_tools()
@@ -111,7 +134,7 @@ def test_claude_md_every_mcp_tool_in_tools_doc():
     no_row = [t for t in tools if f"`{t}(" not in full]
     assert not not_named, f"MCP tools not named in docs/TOOLS.md: {not_named}"
     assert not no_row, f"MCP tools without a `name(...)` row in docs/TOOLS.md and its docs: {no_row}"
-    for doc in ("docs/LINUX-UI.md", "docs/UTM.md", "docs/MAC-HOST.md"):
+    for doc in ("docs/LINUX-UI.md", "docs/LIBVIRT.md", "macos/README.md"):
         assert doc in tools_md
 
 

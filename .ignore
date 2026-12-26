@@ -1,0 +1,3 @@
+# ripgrep reads this file: a default search skips the macOS part. Name the folder to search it: rg PATTERN macos labhand/macos
+/macos/
+/labhand/macos/

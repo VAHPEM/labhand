@@ -87,6 +87,28 @@ def lab(monkeypatch, tmp_path):
     hosts.reload()
 
 
+def test_libvirt_power_never_loads_the_macos_backend(lab, monkeypatch):
+    import labhand
+    for name in [n for n in sys.modules if n.startswith("labhand.macos")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.delattr(labhand, "macos", raising=False)
+    # a finder that refuses the import, so that a swallowed one cannot pass either
+    tried = []
+
+    class Refuse:
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name.startswith("labhand.macos"):
+                tried.append(name)
+                raise ImportError(name)
+    monkeypatch.setattr(sys, "meta_path", [Refuse, *sys.meta_path])
+    for r in (utm.vm_status("win"), utm.vm_snapshot("create", "win", name="s1"), utm.vm_snapshot("list", "win"),
+              utm.vm_start("win"), utm.vm_stop("win"), utm.vm_revert("win"), utm.vm_stop("win", how="force"),
+              utm.vm_snapshot("restore", "win", name="s1"), utm.vm_snapshot("delete", "win", name="s1")):
+        assert r.ok, r.summary
+    assert tried == [] and not [n for n in sys.modules if n.startswith("labhand.macos")]
+
+
 # --- inventory, status, start, stop ------------------------------------------------------
 def test_libvirt_power_both_backends_for_one_host_is_an_error_naming_it():
     with pytest.raises(hosts.HostError, match="'win'.*set only one"):

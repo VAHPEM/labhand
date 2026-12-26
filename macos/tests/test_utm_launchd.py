@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""labhand runs utmctl as a transient launchd job (labhand._utm_launchd), VM-free: a fake launchctl that
-starts the job itself and a fake utmctl. Why the route exists: docs/UTM.md (responsible process, -1743)."""
+"""labhand runs utmctl as a transient launchd job (labhand.macos._utm_launchd), VM-free: a fake launchctl that
+starts the job itself and a fake utmctl. Why the route exists: macos/docs/UTM.md (responsible process, -1743)."""
 import json
 import os
 import plistlib
@@ -10,7 +10,8 @@ import time
 
 import pytest
 
-from labhand import _utm_launchd, utm
+from labhand import utm
+from labhand.macos import _utm_launchd
 
 FAKE_LAUNCHCTL = r'''#!%(py)s
 import json, os, plistlib, signal, subprocess, sys
@@ -233,9 +234,9 @@ def test_utm_launchd_killed_caller_leaves_no_job_and_its_temp_dir_is_swept(fake,
     job loaded and its temp dir behind. The watcher job unloads both; the next call sweeps the dir."""
     import signal
     import subprocess
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from labhand import _utm_launchd as L; "
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from labhand.macos import _utm_launchd as L; "
             "print(L.run(sys.argv[2], ['nap'], 30))")
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     p = subprocess.Popen([sys.executable, "-c", code, root, fake.utmctl], env=dict(os.environ, TMPDIR=str(fake.tmpdir)))
     deadline = time.monotonic() + 5
     while len(fake.loaded()) < 2 and time.monotonic() < deadline:

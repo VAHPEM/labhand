@@ -23,10 +23,12 @@ beacon = "beacon.cli:main"
 beacon-mcp = "beacon.mcp_server:main"
 
 [tool.setuptools]
-packages = ["labhand", "beacon"]
+packages = ["labhand", "labhand.macos", "beacon"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# pytest's defaults plus `macos`: the macOS tests run only when named, `pytest macos/tests`
+norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "macos"]
 
 [build-system]
 # >=77: PEP 639 SPDX `license` string + `license-files`.

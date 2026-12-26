@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""labhand._utm_launchd — run `utmctl` as a transient launchd job so macOS lets it reach UTM.
+"""labhand.macos._utm_launchd — run `utmctl` as a transient launchd job so macOS lets it reach UTM.
 
 Why (measured 2026-11-29, macOS 15.5): macOS attributes utmctl's Apple Events to its
 *responsible process*, the app at the top of the caller's process tree, not to utmctl. Under

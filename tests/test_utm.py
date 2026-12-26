@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""labhand.utm without UTM: a fake utmctl, a fake SSH check and fake job lists."""
+"""labhand.utm's shared flow (jobs, polling, clean stop, sessions): a fake utmctl, a fake SSH check and fake job
+lists. The UTM backend itself: macos/tests/test_utmctl.py."""
 import pytest
 
 from labhand import hosts, jobs, remote, utm
@@ -11,7 +12,7 @@ ENV = {"KALI_HOST": "k", "KALI_USER": "u", "KALI_UTM_VM": "Kali Linux",
 
 @pytest.fixture(autouse=True)
 def _direct_utmctl(monkeypatch):
-    """These tests run fake utmctl scripts directly; the launchd route has its own tests (test_utm_launchd)."""
+    """Never the launchd route, should a fake be missed: it has its own tests (macos/tests/test_utm_launchd.py)."""
     monkeypatch.setenv("LABHAND_UTM_LAUNCHD", "0")
 
 
@@ -115,13 +116,6 @@ def test_wait_ssh_failure_is_reported(lab, monkeypatch):
     assert not r.ok and "SSH to kali did not answer in 5s (refused)" in r.summary
 
 
-def test_snapshots_refused_with_the_measured_reason_on_old_utm(lab):
-    r = utm.vm_snapshot("create", "kali", name="clean")
-    assert not r.ok
-    assert "needs UTM >= 5.0.6" in r.summary and "macOS 26" in r.summary and "UTM 4.7.4" in r.summary
-    assert not any(c[0] == "snapshot" for c in lab.calls)
-
-
 def test_snapshots_once_utmctl_has_them_and_only_own_ones_are_restored(lab):
     lab.help_has_snapshot = True
     assert utm.vm_snapshot("list", "kali").ok
@@ -190,12 +184,6 @@ def test_an_incomplete_job_listing_blocks_the_stop(monkeypatch, lab):
     assert not r.ok and "not stopping kali" in r.summary
 
 
-def test_utmctl_missing(monkeypatch):
-    monkeypatch.setattr(utm, "utmctl_path", lambda: None)
-    rc, out = utm._utmctl(["list"])
-    assert rc is None and "utmctl not found" in out
-
-
 def test_revert_powers_off_only_a_session_labhand_started_disposable(lab):
     lab.state["Kali Linux"] = "stopped"
     assert utm.vm_revert("kali").ok                         # starts disposable, recorded
@@ -238,29 +226,3 @@ def test_a_stop_forgets_the_session(lab):
     assert utm.vm_start("kali", disposable=True).ok
     assert utm.vm_stop("kali", how="force").ok
     assert utm._sessions() == {}
-
-
-def test_automation_denial_is_named_not_reported_as_a_missing_vm(tmp_path, monkeypatch):
-    """Measured 2026-11-15: without Automation permission utmctl status says only "Virtual machine not
-    found"; utmctl list shows OSStatus -1743. labhand now says which it is and how to allow it."""
-    fake = tmp_path / "utmctl"
-    fake.write_text('#!/bin/sh\ncase "$1" in\n'
-                    '  list) echo "Error from event: The operation could not be completed. (OSStatus error -1743)."; '
-                    'echo "UUID Status Name"; exit 0;;\n'
-                    '  *) echo "Error: Virtual machine not found."; exit 1;;\nesac\n')
-    fake.chmod(0o755)
-    monkeypatch.setattr(utm, "utmctl_path", lambda: str(fake))
-    rc, out = utm._utmctl(["status", "Kali Linux"])
-    assert rc == 1 and "Automation" in out and "-1743" in out and "Virtual machine not found" in out
-    rc, out = utm._utmctl(["list"])
-    assert rc == 1 and out.startswith(utm.AUTOMATION_DENIED)
-
-
-def test_a_really_missing_vm_is_still_reported_as_missing(tmp_path, monkeypatch):
-    fake = tmp_path / "utmctl"
-    fake.write_text('#!/bin/sh\ncase "$1" in\n  list) echo "UUID Status Name"; exit 0;;\n'
-                    '  *) echo "Error: Virtual machine not found."; exit 1;;\nesac\n')
-    fake.chmod(0o755)
-    monkeypatch.setattr(utm, "utmctl_path", lambda: str(fake))
-    rc, out = utm._utmctl(["status", "Nope"])
-    assert rc == 1 and out == "Error: Virtual machine not found."

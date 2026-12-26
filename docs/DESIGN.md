@@ -161,18 +161,16 @@ modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<n
 
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,
 hand-edited markdown (`binary-analysis`: the analysis discipline R1-R10 and technique
-notes; `vuln-research`: memory-safety triage; `mac-host`: driving the lab Mac through
-`labhand-mac` token-efficiently). `python skills/sync.py` copies them to
+notes; `vuln-research`: memory-safety triage). `python skills/sync.py` copies them to
 `.claude/skills/` (generated but committed, so a fresh clone has the project skills;
 `tests/test_skills.py` fails if it drifts from `skills/`; `--dest DIR` for other skill
 dirs, `--check` reports drift). Never edit the copies.
 
-`docs/`: `LAB-ISOLATION.md` (the lab's network boundary), `MAC-HOST.md` (the Mac host:
-Cua Driver install / check, permissions, MCP tool budget, `LABHAND_MAC_MCP_COMMAND`),
+`docs/`: `LAB-ISOLATION.md` (the lab's network boundary),
 `LAB-FINGERPRINTS.md` (A14: what a sample in the workdir can see of labhand / the lab, risk,
 mitigation).
 
-`scripts/`: `install_cua_driver.py` (pinned Cua Driver installer / `--check`; stdlib only).
+`macos/`: everything for a Mac host, with `labhand/macos/` (the UTM backend of `utm.py`): `macos/README.md`.
 
 `tests/`: VM-free unit tests (`pytest`). License: Apache-2.0.
 

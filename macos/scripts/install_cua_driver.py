@@ -2,9 +2,9 @@
 """Pinned installer for Cua Driver (trycua/cua, MIT) on this Mac: the engine behind the
 ``labhand-mac`` MCP server. Standard library only.
 
-    python scripts/install_cua_driver.py            # install / repair the pinned version
-    python scripts/install_cua_driver.py --check    # read-only report (exit 0 = all good)
-    python scripts/install_cua_driver.py --check --json
+    python macos/scripts/install_cua_driver.py            # install / repair the pinned version
+    python macos/scripts/install_cua_driver.py --check    # read-only report (exit 0 = all good)
+    python macos/scripts/install_cua_driver.py --check --json
 
 What the install does, in order (each step stops the run on failure, nothing is half-installed):
 
@@ -239,7 +239,7 @@ def format_report(r: dict) -> str:
                      + ("" if good else "  (grant once: cua-driver permissions grant)"))
     else:
         lines.append(f"[WARN] permissions: {p}")
-    lines.append("OK" if r["ok"] else "NOT OK: run `python scripts/install_cua_driver.py` to install / repair")
+    lines.append("OK" if r["ok"] else "NOT OK: run `python macos/scripts/install_cua_driver.py` to install / repair")
     return "\n".join(lines)
 
 

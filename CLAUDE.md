@@ -17,8 +17,8 @@ Kali Linux VM and a Windows VM. Every function runs something on a machine and r
 - `beacon/`: the supervisor. `beacon/README.md`.
 - `skills/`: the agent skills. The copies in `.claude/skills/` are generated.
 - `scripts/lab/`: builds the lab on a Linux host. `docs/LAB-SETUP.md`.
-- `scripts/install_cua_driver.py`: control of the Mac host, not labhand code. `docs/MAC-HOST.md`.
-- `docs/`: also `LINUX-UI.md`, `UTM.md`, `LIBVIRT.md`, `LAB-ISOLATION.md` and `LAB-FINGERPRINTS.md`.
+- `macos/` and `labhand/macos/`: the macOS part, which searches and tests skip. Only for a Mac: `macos/README.md`.
+- `docs/`: also `LINUX-UI.md`, `LIBVIRT.md`, `LAB-ISOLATION.md` and `LAB-FINGERPRINTS.md`.
 - `tests/`: pytest without any VM; beacon's are in `tests/beacon/`.
 - The research study is in a git-ignored workspace: read its own CLAUDE.md and STATUS.md first.
 
