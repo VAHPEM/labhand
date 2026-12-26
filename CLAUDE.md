@@ -48,4 +48,4 @@ Run the tests related to your change: the touched test files, or `-k <keyword>`:
 The full suite (`tests`) runs once before merging, by whoever supervises the work.
 
 Working without a supervisor: find with `rg -n` and read line ranges, keep output small, use subagents only for wide
-read-only searches, and stop at a checkpoint past one third of the context window.
+read-only searches, and stop at a checkpoint past about 150,000 tokens of context (Haiku: 90,000).

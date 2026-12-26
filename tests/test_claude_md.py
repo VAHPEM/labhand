@@ -217,7 +217,7 @@ def test_area_rules_named_paths_exist():
 def test_area_rules_and_claude_md_keep_every_rule():
     kept = {
         "CLAUDE.md": ("No interpretation", "ok=False", "network isolation", "Never commit", "docs/LESSONS.md",
-                      "-k <keyword>", "rg -n", "tail -n 20", "one third"),
+                      "-k <keyword>", "rg -n", "tail -n 20", "150,000 tokens"),
         "library": ("public_tool", "process tree", "spills", "per call", "pooled SSH", "`match`",
                     "never a literal `_lh_`", "mkfs"),
         "config": ("LABHAND_HOSTS", "LABHAND_WORKDIR", "LABHAND_SCRATCH_PREFIX", "KALI_*"),
