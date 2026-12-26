@@ -1,4 +1,6 @@
 """An MCP client of a few lines, and an outside view of what belongs to a hidden session."""
+import base64
+import io
 import json
 import os
 import pathlib
@@ -8,6 +10,7 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+INPUT_APP = pathlib.Path(__file__).with_name("input_app.py")
 APP = pathlib.Path(__file__).with_name("form_app.py")
 MARK = b"LABHAND_HIDDEN="
 # what a server started from the user's desktop inherits; no value of it may be seen inside
@@ -66,14 +69,14 @@ def marked(base):
 
 
 class Server:
-    """One labhand-desktop server as a client starts it."""
+    """One labhand-desktop server as a client starts it; `root` is the tree whose code runs."""
 
-    def __init__(self, runtime, **env):
+    def __init__(self, runtime, root=ROOT, **env):
         self.runtime = pathlib.Path(runtime)
         self.folder = self.runtime / "labhand-desktop"
         environ = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "PYTHONDONTWRITEBYTECODE": "1",
                    "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **DECOYS, "XDG_RUNTIME_DIR": str(runtime), **env}
-        self.p = subprocess.Popen([sys.executable, "-m", "labhand.desktop"], cwd=ROOT, env=environ,
+        self.p = subprocess.Popen([sys.executable, "-m", "labhand.desktop"], cwd=root, env=environ,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.n, self.buffer = 0, b""
         self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -116,6 +119,32 @@ class Server:
         assert isinstance(answer["ok"], bool) and answer["status"] in ("confirmed", "unverified", "refused"), answer
         assert isinstance(answer["reason"], str) and (answer["ok"] or answer["reason"]), answer
         return answer
+
+    def picture(self, **arguments):
+        """(the JSON of ui_screenshot, its picture as the client gets it)."""
+        from PIL import Image
+        content = self.reply(self.post("tools/call", {"name": "ui_screenshot", "arguments": arguments}),
+                             "ui_screenshot")["content"]
+        answer = json.loads(content[0]["text"])
+        assert answer["ok"] and [c["type"] for c in content] == ["text", "image"], answer
+        assert content[1]["mimeType"] == "image/png" and "image" not in answer
+        image = Image.open(io.BytesIO(base64.b64decode(content[1]["data"]))).convert("RGB")
+        assert image.size == (answer["width"], answer["height"])
+        return answer, image
+
+    def open_input(self, state, title, windows=1):
+        """Open the program that records every input; returns its process id and the id of its first window."""
+        r = self.call("app_open", argv=["/usr/bin/python3", str(INPUT_APP), str(state), title, str(windows)], wait_s=60)
+        assert r["status"] == "confirmed", r
+        pid = r["pid"]
+        assert until(lambda: len(self.windows(pid)) == windows, 20)
+        return pid, self.windows(pid)[0]["id"]
+
+    def windows(self, pid=None):
+        return [w for w in self.call("desktop_status")["windows"] if pid in (None, w["pid"])]
+
+    def window(self, name):
+        return next((w for w in self.windows() if w["id"] == name), None)
 
     def open_form(self, state, title="form"):
         """Open the test program; `state` is the file in which it writes what it received."""

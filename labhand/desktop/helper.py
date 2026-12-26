@@ -9,6 +9,7 @@ import sys
 import time
 import unicodedata
 
+import gestures
 import guard
 import procs
 from atspi import A, PLAIN, PROPS, SECRET, Bus, Fail, Node, _read, apps, chosen, connect, states_of, walk
@@ -46,10 +47,13 @@ def wait_until(test, seconds):
 
 
 class Helper:
+    No = No
+
     def __init__(self, state, prefix):
         guard.check(state, os.environ)
-        self.state, self.prefix, self.refs, self.known = state, prefix, {}, {}
-        session, end = Bus(connect(state["bus"])), time.monotonic() + 15
+        self.state, self.prefix, self.refs, self.known, self.gestures = state, prefix, {}, {}, None
+        self.session = session = Bus(connect(state["bus"]))
+        end = time.monotonic() + 15
         daemon = ("org.freedesktop.DBus", "/org/freedesktop/DBus")
         pid = session.one(end, daemon, daemon[0], "GetConnectionUnixProcessID", "(s)", "org.gnome.Shell")
         st = procs.stat_of(pid)
@@ -223,13 +227,18 @@ class Helper:
         def look():
             now = Node(n.key, n.app)
             _read(self.bus, [now], end)
-            if not now.role:
+            if n.key[0] in self.bus.silent:
+                return "silent"
+            if now.fail:
                 return "gone"
             changed = sorted((now.states ^ n.states) & set(EFFECT))
             changed += [k for k in ("name", "text", "value") if getattr(now, k) != getattr(n, k)]
             return (now, changed) if changed else None
 
         seen = wait_until(look, 0.4)
+        if seen == "silent":
+            return {**done, "status": "unverified", "reason": "the action was taken; the program did not answer in "
+                    "time after it"}
         if seen == "gone":
             return {**done, "status": "unverified", "reason": "the action was taken; the node is gone since, which may "
                     "be its effect or the program's end"}
@@ -295,10 +304,10 @@ class Helper:
             return {"ok": False, "status": "unverified", "reason": f"{type(e).__name__}: {e}"}
 
 
-# What the server may ask for. An input engine adds its own requests here: it then runs inside the session, behind the
-# guard, and answers in the same form.
+# What the server may ask for. All of it runs inside the session, behind the guard, and answers in the same form.
 OPS = {"tree": Helper.tree, "find": Helper.find, "windows": Helper.windows, "act": Helper.act,
-       "set_text": Helper.set_text}
+       "set_text": Helper.set_text, **{name: gestures.request(name) for name in
+                                       ("click", "drag", "scroll", "key", "type", "window_do", "screenshot", "status")}}
 
 
 def say(message):

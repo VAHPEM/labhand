@@ -1,8 +1,9 @@
 # labhand-desktop — a hidden GNOME session an AI can use
 
 `labhand-desktop` is an MCP server of its own, apart from the server `labhand` (the lab's machines). It starts a hidden
-GNOME session on the Linux machine it runs on, opens programs in it, reads their windows as text, presses their buttons
-and fills their fields, all through the accessibility layer. The user's screen shows nothing of it.
+GNOME session on the Linux machine it runs on, opens programs in it, reads their windows as text or as a picture, and
+uses them: by the accessibility layer, or with a pointer and a keyboard of its own. The user's screen shows nothing of
+it.
 
 Run it: `labhand-desktop-mcp`, or `python -m labhand.desktop` (stdio). It needs the extra `labhand[mcp]` and none of the
 lab's settings. From the distribution it uses `gnome-shell`, `dbus-daemon`, `pipewire`, `wireplumber`, `fusermount3` and
@@ -16,60 +17,160 @@ Tested on Ubuntu 26.04 with GNOME Shell 50 on Wayland, x86-64. Every other syste
 |---|---|---|
 | `desktop_start` | `screen="hidden", width=1280, height=800` | start the session; a second call says that it runs already |
 | `desktop_stop` | `screen="hidden"` | end it with every program in it; its home folder is deleted |
-| `desktop_status` | | `running`, the size and the open windows; `unverified` when a program does not answer |
+| `desktop_status` | | `running`, the size and the windows (below); `unverified` when a program does not answer |
 | `app_open` | `argv, wait_s=10, screen="hidden"` | start a program (a list, no shell) and wait for its window |
 | `ui_tree` | `app="", max_nodes=200, screen="hidden"` | the windows as text, one line per useful node |
 | `ui_find` | `role="", name="", app="", screen="hidden"` | `nodes`: a list of `ref, role, name, app, states` |
 | `ui_act` | `ref, action="", screen="hidden"` | run an accessibility action, by default the node's first |
 | `ui_set_text` | `ref, text, mode="replace", screen="hidden"` | set a field (or `insert` at its cursor) and read it back |
+| `ui_screenshot` | `ref="", window="", max_side=1280, screen="hidden"` | a PNG of the screen, one window or one node |
+| `ui_click` | `ref="", x=-1, y=-1, button="left", count=1, modifiers="", screen="hidden"` | click a node or a point; `count=2` is a double click |
+| `ui_drag` | `x1, y1, x2, y2, screen="hidden"` | drag with the left button |
+| `ui_scroll` | `ref="", x=-1, y=-1, down=0, right=0, screen="hidden"` | turn the wheel over a node or a point |
+| `ui_key` | `keys, screen="hidden"` | `Ctrl+S`, `Return`, or several in order: `Tab Tab space` |
+| `ui_type` | `text, screen="hidden"` | put any text into what has the focus |
+| `window_do` | `window, action, x=-1, y=-1, width=-1, height=-1, screen="hidden"` | `focus`, `move`, `resize`, `maximize`, `unmaximize`, `minimize`, `close` |
 
 A line of the tree: `a7 text box "Name" = "Ann" [focused]`, that is ref, role, name, value and states. Nodes without a
 name or a use are left out. Nodes out of view are left out too and counted in `off_view`; `ui_find` finds them. A cut
 tree says how many nodes are `missing`. `app` is a part of a program's name or its process id.
 
+## Pictures, pointer, keys and windows
+
+**Points** are pixels of the screen, (0, 0) at the top left. `ui_screenshot` answers with the JSON and then the
+picture. The pixel (px, py) of the picture is the screen point `origin + (px, py) / scale`. A picture of a node has
+some room around it, and `box` is the likely place of the node on the screen. A window that another one covers is
+pictured by itself, and `covered_by` names the others: raise it before you click a point. The pointer is not in the
+picture.
+
+**Windows.** `desktop_status` lists each with `id`, `app`, `title`, `pid`, `x`, `y`, `width`, `height`, `state`
+(`normal`, `maximized`, `minimized`, `fullscreen`) and `focused`. `move` and `resize` are one action with other
+arguments: what is not given stays, and `move` may set the size too. A place left of or above the screen cannot be
+given.
+
+**A click by ref** raises the window of the node when another one covers it. If something still lies over the node (a
+modal dialog, a popover, a layer inside the window), the click is `refused` with its name; the other thing is never
+clicked. A node that is scrolled out of view is refused with the direction to scroll.
+
+GTK4 tells places without the padding around them, so a node may be further right and down than told, by as much as its
+parents leave room. When no point is in the node under every such padding, the pointer is put on several places without
+a press, and pictures show the true boxes of what lights up there. A box may be only a part of its widget, because the
+screen's edge or a layer cuts it, so a larger neighbour counts as an explanation too until the pointer beside the box
+rules it out. The click is sent only when every padding that explains these boxes leaves one point inside this node;
+else it is `refused`: take a picture and click the point. This takes about 1 to 3 s, and hovering may show what hovering
+shows (a highlight, a tooltip). What is assumed for this is written down in `proof.py`. After a key it waits up to 3.5 s
+first, because GTK then draws a frame around the focus, and its end would look like something lit.
+
+**The press proves it.** Where only pictures told the place, a left click is pressed, and before the button is let go
+the program is asked which node has the focus (`press.py`): a GTK button takes the focus on the press and acts on the
+release. If another node has it, or ours did not get it, the pointer leaves with the button held and lets go where that
+does nothing (a text field or a slider keeps it: there a click presses nothing). `reason` names the node that has the
+focus. Then the nodes around the point and the windows are compared with those before the press. No effect seen: the
+click is `refused`, though what was there may have reacted to the press itself, for example by taking the focus.
+Something changed: it is `unverified`, and `reason` says what; look before you click again. If the program does not
+answer, the click is taken back too, as `unverified`.
+If our node had the focus already, Tab moves it on first. This holds for buttons, toggle buttons, links, check boxes and
+text fields, also with modifiers and for a double click, which is taken back as well when the answer takes longer than
+0.25 s.
+
+**Known limits.** Leaving cancels the click of a GTK button, link and check box, not of every widget with the role
+"button": an expander acts on the release wherever the pointer is, and a notebook's tab on the press. When the pictures
+lead to such a neighbour, it does act, and the answer is `unverified` with what changed. An expander takes no focus on
+the press either; it is told from a button by its state `expandable`, and only the pictures decide, as for a switch.
+An expander that is open is often refused before any press, because only its title is lit: click the point of the title.
+
+A node that takes no focus when it is pressed (a switch, a row, a label) cannot be proven like this.
+The click is taken back when the focus goes to another node, but when neither takes it, only the pictures decide. The
+same is so for a right or middle click, for a double click on such a node, for a text field that has the focus already,
+and where our node is the only one that can have it. In a rare layout the click may then hit a neighbour that takes no
+focus either; an untold thing behind the only told one is such a case. When it matters, take a picture and click the
+point. A button that is set to take no focus on a click (GTK's `focus-on-click`) is always refused where its place is
+not certain: click the point.
+
+When the program leaves a question without an answer in time, no input is sent: `ok` is false, `unverified`, "the program
+did not answer in time".
+
+Measured with GTK 4.22: 255 clicks on 87 layouts (paddings and spacings of 0 to 40, on one side, both, unequal, nested):
+none wrong, 14 refused, 13 of them among the 18 with a second group of buttons. In 192 harder layouts (a neighbour cut
+by the screen's edge or a layer, buttons that stay dark or that the program does not tell): 576 clicks, none wrong, 198
+refused. **Often refused:** rows of the same height in a list that is scrolled away from its start, for a click and also
+for `ui_scroll`; a second group of buttons of the same size with a padding of its own; a node in a window where nothing
+lights up, such as a text alone; a button beside one that is cut or that stays dark under the pointer.
+
+What can be refused is refused before a window is raised. If the window had to be raised to find out, `reason` names it
+and the window that had the focus before, which gets the focus back; a minimized window is minimized again.
+
+**A click at a point** goes to whatever is there; `window` says what it was.
+
+**What was seen.** After an input the node there, a few nodes above it and the windows are read again for 0.4 s:
+`changed`, `opened`, `closed`, `moved` (drag) and `focus` (keys) say what is different, and that is `confirmed`.
+Without a difference it is `unverified`. So it is when the program does not answer in time: `gone` is said only when the
+program answers that the node does not exist, or has ended. A button that does its work elsewhere is therefore often `unverified`, or
+`confirmed` only because it took the focus: read the window for the effect that you want.
+
+**Text** goes in by the accessibility layer (`way: insert`, read back) or, where there is no editable node, by the
+session's own clipboard and Ctrl+V (`way: clipboard`), which is `unverified` when it cannot be read back. After that
+the session's clipboard holds the text, in place of what was copied before. Keys are for keys: characters that the
+keyboard layout lacks would get lost.
+
+**Held keys and buttons** are let go at the end of every call, also after an error or when its time is over. When the
+helper or the server dies, the shell removes the virtual devices and lets go of what they held.
+
+**Size.** A picture of the test window: whole screen 1280x800 about 38 KB, a window of 520x560 18 KB, a node 3 KB; 0.1
+to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 15 tools is
+about 9,700 characters of JSON; the first eight take 5,000 of them.
+
 ## Answers
 
-Every answer is a JSON object with `ok`, `status`, `reason` and the call's own fields. Nothing raises, and every call has
-a time limit.
+Every answer is a JSON object with `ok`, `status`, `reason` and the call's own fields. Nothing raises, and every call
+has a time limit.
 
 - `confirmed`: the effect was read back, or the reading is complete.
 - `unverified`: it may have happened, or only a part could be read; `reason` says which. **A plain button is always
   this**: it does not change when pressed, so read the window to see the effect. A password field too: it shows no text.
-- `refused`: nothing was done.
+- `refused`: nothing was sent or changed. A click by ref may have raised a window, or was pressed and taken back without an effect that
+  was seen; then `reason` says so.
 
-`app_open` confirms only a window of the started program or of a process below it. A program with a single instance hands
-the request on and ends: the new window of the other process is then in `windows`, with its `pid`, as `unverified`.
-Windows of a program that did not answer just before the start are left out, since they may be old; `reason` says so.
+`app_open` confirms only a window of the started program or of a process below it. A program with a single instance
+hands the request on and ends: the new window of the other process is then in `windows`, with its `pid`, as
+`unverified`. Windows of a program that did not answer just before the start are left out, since they may be old;
+`reason` says so.
 
 A ref names one node of one session. When the node, its program or the session is gone, or another thing took its place,
 the answer is `stale ref`. `screen="real"` is refused: the real screen is not built yet.
 
-Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`, and
-`app_open`, `ui_act` and `ui_set_text` carry `io.mast/consequential: true`.
+Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`,
+and `app_open` and everything that acts in a window carry `io.mast/consequential: true`.
 
 ## How it is kept apart
 
-The session has its own session bus, accessibility bus, empty system bus, PipeWire, Wayland display, home and XDG folders.
-Its environment is built from nothing, so no address or credential of the user is inherited. `labhand/desktop/guard.py`
-compares every address with the session's own before a connection is made, and refuses on any difference. The address of the accessibility bus is told by the session, so it must have the exact form
+The session has its own session bus, accessibility bus, empty system bus, PipeWire, Wayland display, home and XDG
+folders. Its environment is built from nothing, so no address or credential of the user is inherited.
+`labhand/desktop/guard.py` compares every address with the session's own before a connection is made, and refuses on
+any difference. The address of the accessibility bus is told by the session, so it must have the exact form
 `unix:path=<plain path in the session's folder>[,guid=<hex>]`. A runtime folder with characters that such an address
-escapes is refused. The helper also
-checks that the shell on the bus is the process that was started. WirePlumber runs without sound cards and cameras.
+escapes is refused. The helper also checks that the shell on the bus is the process that was started. WirePlumber runs
+without sound cards and cameras.
 
 It is **not a sandbox**. A program in it runs as the user: it can read the user's files by their full path and use the
 network. Do not open a program there that you would not start yourself.
 
+The pointer, the keys and the pictures use Mutter's `RemoteDesktop` and `ScreenCast` interfaces on the session's own
+bus and PipeWire; the guard looks at the environment again before each picture. A cast lives for one picture, which
+stays in memory and is never written to disk. A small shell extension of ours tells where the windows are and what lies
+at a point. It is written into the session's own data folder only, and goes with it.
+
 ## How it ends
 
-Three processes: the server; a watcher that owns the session and holds a pipe to the server; a helper inside the session.
-The session ends with `desktop_stop`, when the pipe closes (the server left, was ended or was killed), when a part of the
-session dies, or after 30 minutes without a call. The watcher then ends every process, unmounts what was mounted and
-deletes the folder. Processes are found by descent and by the session's mark in their environment, and ended by id and
-start time, never by name.
+Three processes: the server; a watcher that owns the session and holds a pipe to the server; a helper inside the
+session. The session ends with `desktop_stop`, when the pipe closes (the server left, was ended or was killed), when a
+part of the session dies, or after 30 minutes without a call. The watcher then ends every process, unmounts what was
+mounted and deletes the folder. Processes are found by descent and by the session's mark in their environment, and
+ended by id and start time, never by name.
 
-If the watcher itself is killed, also during the start, the server cleans up (the watcher names the folder before it makes
-it); if both are, the next `desktop_start` of the same user does. A
-program that dropped the mark from its environment and left its parent is then not recognised: only the watcher sees it.
+If the watcher itself is killed, also during the start, the server cleans up (the watcher names the folder before it
+makes it); if both are, the next `desktop_start` of the same user does. A program that dropped the mark from its
+environment and left its parent is then not recognised: only the watcher sees it.
 
 State is in `labhand-desktop` (0700) under `XDG_RUNTIME_DIR`, else under the state folder. Only that empty folder stays.
 
@@ -86,11 +187,18 @@ Environment variables of the server:
 ## Limits
 
 - One session per server; several servers may run side by side.
-- No pointer, keys, scrolling or screenshots yet. Something without an accessibility action cannot be used: a GTK4 check
-  box is one. An input engine adds its requests to `OPS` in `labhand/desktop/helper.py`.
+- Clicks by ref are tested with a GTK4 program, and by hand with a plain GTK 3 one. Other toolkits, Electron and browsers
+  are untested. Points of a picture need no accessibility tree.
+- One screen, at scale 1. Drags use the left button and hold no modifier key.
+- The extension is written for GNOME Shell 50; on another version the session may not start.
 - `ui_find` returns at most 50 nodes, one call reads at most 4000, and a text may have 20,000 characters.
 - X11 programs do not run: the session has no Xwayland.
 
 ## Tests
 
 `tests/desktop/`. Those that start a real session skip, with the reason, where GNOME or `gi` is missing.
+
+`test_press.py` makes the pictures wrong on purpose: the click must be taken back.
+`test_padding.py` clicks by ref in many layouts. By default it runs a fixed sample, 5 of its 80 parts; with
+`LABHAND_TEST_WHOLE_GRID=1` it runs all of them, which takes over half an hour. Do that after a change to `place.py`,
+`proof.py`, `press.py`, `boxes.py` or `gestures.py`.

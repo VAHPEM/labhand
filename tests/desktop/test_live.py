@@ -164,7 +164,7 @@ def test_status_says_when_a_program_does_not_answer(shared, tmp_path):
     try:
         r = s.call("desktop_status")
         assert r["ok"] and r["running"] and r["status"] == "unverified" and str(pid) in r["reason"], r
-        assert "stopped" not in str(r["windows"])
+        assert "stopped" in str(r["windows"])          # the shell knows the window without its program
         other = s.open_form(tmp_path / "other.json", "beside")     # a program that hangs stops no other
         os.kill(other, signal.SIGKILL)
     finally:

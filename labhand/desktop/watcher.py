@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
@@ -37,12 +38,16 @@ BUS_CONF = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configur
 NO_HARDWARE = """wireplumber.profiles = { main = {
   hardware.audio = disabled, hardware.bluetooth = disabled, hardware.video-capture = disabled } }
 """
+EXTENSION = "hidden@labhand"               # ours, extension.js; only in the session's own data folder
 SETTINGS = (("org.gnome.shell", "welcome-dialog-last-shown-version", "'999'"),
             ("org.gnome.desktop.session", "idle-delay", "uint32 0"),
             ("org.gnome.desktop.screensaver", "lock-enabled", "false"),
             ("org.gnome.desktop.interface", "enable-hot-corners", "false"),
             ("org.gnome.desktop.interface", "enable-animations", "false"),
-            ("org.gnome.desktop.interface", "toolkit-accessibility", "true"))
+            ("org.gnome.desktop.interface", "toolkit-accessibility", "true"),
+            ("org.gnome.shell", "start-in-overview", "false"),
+            ("org.gnome.shell", "enabled-extensions", f"['{EXTENSION}']"),
+            ("org.gnome.shell", "disable-extension-version-validation", "true"))
 _prctl = ctypes.CDLL(None).prctl
 
 
@@ -64,7 +69,7 @@ class Watcher:
         self.buffer, self.commands = b"", []
         self.tails, self.exits, self.services = {}, {}, {}
         self.signalled, self.state, self.env, self.lock = None, None, None, None
-        self.used, self.idle_s, self.overview = time.monotonic(), 0, []
+        self.used, self.idle_s = time.monotonic(), 0
 
     # --- the loop
 
@@ -170,15 +175,15 @@ class Watcher:
         return "true" in self.call("org.freedesktop.DBus", "/org/freedesktop/DBus",
                                    "org.freedesktop.DBus.NameHasOwner", name)
 
-    def overview_closed(self):
-        """The overview opens at login and covers the windows: wait until it was there, then close it."""
-        prop, shell = "org.freedesktop.DBus.Properties.", ("org.gnome.Shell", "/org/gnome/Shell")
-        if "true" in self.call(*shell, prop + "Get", "org.gnome.Shell", "OverviewActive"):
-            self.overview.append(1)
-            self.call(*shell, prop + "Set", "org.gnome.Shell", "OverviewActive", "<false>")
-            return False
-        self.overview.append(0)
-        return 1 in self.overview or len(self.overview) > 60
+    def install_extension(self):
+        """Mutter tells nobody but its own shell where a window is, so a part of ours runs in the session's shell."""
+        folder = f"{self.env['XDG_DATA_HOME']}/gnome-shell/extensions/{EXTENSION}"
+        os.makedirs(folder)
+        shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension.js"),
+                        folder + "/extension.js")
+        with open(folder + "/metadata.json", "w") as f:
+            json.dump({"uuid": EXTENSION, "name": "labhand hidden session", "description": "Places of the windows",
+                       "shell-version": ["50"]}, f)
 
     def start(self, width, height):
         run = self.state["runtime_dir"]
@@ -191,6 +196,7 @@ class Watcher:
         for setting in SETTINGS:
             self.tool("/usr/bin/gsettings", "set", *setting)
             self.pump(0)
+        self.install_extension()
         folder = self.env["XDG_CONFIG_HOME"] + "/wireplumber/wireplumber.conf.d"
         os.makedirs(folder)
         with open(folder + "/50-no-hardware.conf", "w") as f:
@@ -204,7 +210,8 @@ class Watcher:
                            service="gnome-shell")
         self.wait("gnome-shell on the bus", lambda: self.owned("org.gnome.Shell"), START_S)
         self.wait("wayland socket", lambda: os.path.exists(f"{run}/{self.state['wayland_display']}"))
-        self.wait("end of the overview", self.overview_closed)
+        self.wait("end of the shell's own start", lambda: "true" in self.call(
+            "org.gnome.Shell", "/org/labhand/Hidden", "org.labhand.Hidden.Started"))
         self.state.update(shell_pid=shell, shell_start=procs.stat_of(shell)[2], width=width, height=height)
 
     def answer(self, c):

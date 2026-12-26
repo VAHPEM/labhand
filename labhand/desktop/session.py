@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import guard, limits, procs
+from . import guard, keys, limits, procs
 from .lines import Gone, Lines, Slow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,6 +18,7 @@ SYSTEM_PYTHON = "/usr/bin/python3"         # the one that has `gi`
 BARE = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 START_S, STOP_S, ASK_S, BUSY_S = 75, 30, 15, 30
 TEXT_MAX = 20000
+ACTIONS = ("focus", "move", "resize", "maximize", "unmaximize", "minimize", "close")
 
 
 class No(Exception):
@@ -41,6 +42,16 @@ def plain(name, value, limit=1000):
     broken = not isinstance(value, str) or "\0" in value or any("\ud800" <= c <= "\udfff" for c in value)
     if broken or len(value) > limit:
         raise No(f"{name} must be text without NUL, at most {limit} characters")
+
+
+def target(ref, x, y):
+    """A node by ref or a point of the screen, one of them."""
+    plain("ref", ref)
+    if ref and (x, y) != (-1, -1):
+        raise No("give a ref or a point, not both")
+    if not ref:
+        whole("x", x, 0, 10000)
+        whole("y", y, 0, 10000)
 
 
 def answered(method):
@@ -223,10 +234,7 @@ class Session:
         except No as e:
             return result(reason=str(e), running=False)
         size = {"width": self.state["width"], "height": self.state["height"]}
-        answer = self._ask("windows")
-        answer.pop("silent", None)
-        for w in answer.get("windows", []):
-            del w["key"]
+        answer = self._ask("status")
         return {**answer, "running": True, **size}
 
     @answered
@@ -296,3 +304,74 @@ class Session:
         if mode not in ("replace", "insert"):
             raise No("mode must be 'replace' or 'insert'")
         return self._ask("set_text", ref=ref, text=text, mode=mode)
+
+    @answered
+    def screenshot(self, ref="", window="", max_side=1280):
+        plain("ref", ref)
+        plain("window", window)
+        if ref and window:
+            raise No("give a ref or a window, not both")
+        whole("max_side", max_side, 64, 4096)
+        return self._ask("screenshot", ref=ref, window=window, max_side=max_side)
+
+    @answered
+    def click(self, ref="", x=-1, y=-1, button="left", count=1, modifiers=""):
+        target(ref, x, y)
+        if button not in ("left", "right", "middle"):
+            raise No("button must be 'left', 'right' or 'middle'")
+        whole("count", count, 1, 3)
+        plain("modifiers", modifiers, 100)
+        self._keys(keys.modifiers, modifiers)
+        return self._ask("click", ref=ref, x=x, y=y, button=button, count=count, modifiers=modifiers)
+
+    @answered
+    def drag(self, x1, y1, x2, y2):
+        for name, value in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2)):
+            whole(name, value, 0, 10000)
+        return self._ask("drag", x1=x1, y1=y1, x2=x2, y2=y2)
+
+    @answered
+    def scroll(self, ref="", x=-1, y=-1, down=0, right=0):
+        target(ref, x, y)
+        whole("down", down, -100, 100)
+        whole("right", right, -100, 100)
+        if not down and not right:
+            raise No("give down or right: steps of the wheel, negative for up or left")
+        return self._ask("scroll", ref=ref, x=x, y=y, down=down, right=right)
+
+    @staticmethod
+    def _keys(read, text):
+        try:
+            read(text)
+        except keys.BadKey as e:
+            raise No(str(e)) from None
+
+    @answered
+    def key(self, text):
+        plain("keys", text, 1000)
+        self._keys(keys.parse, text)
+        return self._ask("key", keys=text)
+
+    @answered
+    def type(self, text):
+        plain("text", text, TEXT_MAX)
+        if not text:
+            raise No("text is empty")
+        return self._ask("type", text=text)
+
+    @answered
+    def window_do(self, window, action, x=-1, y=-1, width=-1, height=-1):
+        plain("window", window)
+        if action not in ACTIONS:
+            raise No(f"action must be one of {', '.join(ACTIONS)}")
+        place = {"x": x, "y": y, "width": width, "height": height}
+        for name, value in place.items():
+            whole(name, value, -1, 10000)
+        needs = {"move": ("x", "y"), "resize": ("width", "height")}.get(action, ())
+        if needs and all(place[name] == -1 for name in needs):
+            raise No(f"{action} needs {' or '.join(needs)}")
+        if any(place[name] == 0 for name in ("width", "height")):
+            raise No("width and height must be more than 0")
+        if not needs and any(value != -1 for value in place.values()):
+            raise No(f"{action} takes no place or size")
+        return self._ask("window_do", window=window, action=action, **place)

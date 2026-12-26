@@ -17,9 +17,16 @@ from labhand.desktop.lines import Gone, Lines, Slow  # noqa: E402
 TOOLS = {"desktop_start": {"screen", "width", "height"}, "desktop_stop": {"screen"}, "desktop_status": set(),
          "app_open": {"argv", "wait_s", "screen"}, "ui_tree": {"app", "max_nodes", "screen"},
          "ui_find": {"role", "name", "app", "screen"}, "ui_act": {"ref", "action", "screen"},
-         "ui_set_text": {"ref", "text", "mode", "screen"}}
+         "ui_set_text": {"ref", "text", "mode", "screen"}, "ui_screenshot": {"ref", "window", "max_side", "screen"},
+         "ui_click": {"ref", "x", "y", "button", "count", "modifiers", "screen"},
+         "ui_drag": {"x1", "y1", "x2", "y2", "screen"}, "ui_scroll": {"ref", "x", "y", "down", "right", "screen"},
+         "ui_key": {"keys", "screen"}, "ui_type": {"text", "screen"},
+         "window_do": {"window", "action", "x", "y", "width", "height", "screen"}}
+READS = ("desktop_status", "ui_tree", "ui_find", "ui_screenshot")
 NEEDED = {"app_open": {"argv": ["true"]}, "ui_find": {"role": "button"}, "ui_act": {"ref": "a1"},
-          "ui_set_text": {"ref": "a1", "text": "x"}}
+          "ui_set_text": {"ref": "a1", "text": "x"}, "ui_click": {"x": 1, "y": 1},
+          "ui_drag": {"x1": 1, "y1": 1, "x2": 9, "y2": 9}, "ui_scroll": {"x": 1, "y": 1, "down": 1},
+          "ui_key": {"keys": "a"}, "ui_type": {"text": "x"}, "window_do": {"window": "w1", "action": "focus"}}
 
 
 def call(tool, **arguments):
@@ -50,12 +57,13 @@ def test_the_tools_their_hints_and_provenance(monkeypatch, takes_meta):
     assert server.mcp.name == "labhand-desktop"
     assert {n: set(t["inputSchema"].get("properties", {})) for n, t in tools.items()} == TOOLS
     for name, t in tools.items():
-        reads = name in ("desktop_status", "ui_tree", "ui_find")
+        reads = name in READS
         hints = t["annotations"]
         assert (hints["readOnlyHint"], hints["destructiveHint"]) == (reads, not reads), name
         assert isinstance(hints["idempotentHint"], bool) and isinstance(hints["openWorldHint"], bool)
         assert t["_meta"]["io.mast/channel"] == "untrusted"
-        assert t["_meta"]["io.mast/consequential"] is (name in ("app_open", "ui_act", "ui_set_text")), name
+        assert t["_meta"]["io.mast/consequential"] is (
+            name not in READS and not name.startswith("desktop_")), name
 
 
 @pytest.mark.parametrize("tool", [t for t, a in TOOLS.items() if "screen" in a])
@@ -64,7 +72,7 @@ def test_the_real_screen_is_refused(tool):
     refused(call(tool, screen="other", **NEEDED.get(tool, {})), "screen")
 
 
-@pytest.mark.parametrize("tool", ["app_open", "ui_tree", "ui_find", "ui_act", "ui_set_text"])
+@pytest.mark.parametrize("tool", [t for t in TOOLS if not t.startswith("desktop_")])
 def test_without_a_session_every_tool_says_so(tool):
     refused(call(tool, **NEEDED.get(tool, {})), "desktop_start")
 

@@ -17,9 +17,9 @@ PROPS = "org.freedesktop.DBus.Properties"
 CALL_MS = 3000                             # one call to one program; a loaded machine needs more than a moment
 IN_FLIGHT = 100
 MAX_READ = 4000                            # nodes looked at in one call
-STATES = {4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 10: "expanded", 11: "focusable", 12: "focused",
-          20: "pressed", 23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate", 36: "invalid",
-          41: "checkable", 43: "read-only"}
+STATES = {4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded", 11: "focusable",
+          12: "focused", 20: "pressed", 23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate",
+          36: "invalid", 41: "checkable", 43: "read-only"}
 # these open a surface of their own: their position says nothing about what is around them
 SURFACES = {"window", "frame", "dialog", "alert", "file chooser", "popup menu", "popover", "menu", "tool tip",
             "combo box"}
@@ -31,7 +31,8 @@ LABELLED_BY = 2                            # a relation: the label beside a widg
 
 
 class Fail(Exception):
-    """kind: gone (the program ended), slow (it did not answer), error (it answered with an error)."""
+    """kind: gone (the program ended), missing (it says that it has no such object), slow (it did not answer), error
+    (it answered with another error)."""
 
     def __init__(self, kind, text=""):
         super().__init__(text)
@@ -44,6 +45,8 @@ def _kind(error):
     remote = Gio.DBusError.get_remote_error(error) or ""
     if remote.endswith((".ServiceUnknown", ".NameHasNoOwner", ".NoReply", ".Disconnected")):
         return "gone"
+    if remote.endswith((".UnknownObject", ".UnknownMethod", ".UnknownInterface")):
+        return "missing"
     return "gone" if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CLOSED) else "error"
 
 
@@ -113,6 +116,7 @@ class Node:
         self.states, self.interfaces, self.actions = set(), [], []
         self.text = self.value = self.view = None
         self.visible = True
+        self.fail = None                   # why nothing could be read of it: the kind of the Fail
 
 
 def _get(answer, default):
@@ -129,6 +133,7 @@ def _read(bus, nodes, end):
     children, more = [], []
     for i, n in enumerate(nodes):
         role, name, states, interfaces, kids = answers[5 * i:5 * i + 5]
+        n.fail = role.kind if isinstance(role, Fail) else None
         n.role, n.name = _get(role, ""), " ".join(str(_get(name, "")).split())
         n.states = states_of(_get(states, [0]))
         n.interfaces = [x.rsplit(".", 1)[1] for x in _get(interfaces, [])]

@@ -26,6 +26,9 @@ beacon-mcp = "beacon.mcp_server:main"
 [tool.setuptools]
 packages = ["labhand", "labhand.desktop", "labhand.macos", "beacon"]
 
+[tool.setuptools.package-data]
+"labhand.desktop" = ["extension.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # pytest's defaults plus `macos`: the macOS tests run only when named, `pytest macos/tests`

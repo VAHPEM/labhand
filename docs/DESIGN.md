@@ -163,7 +163,10 @@ modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<n
 `server.py` (the tools), `session.py` (starts, asks and ends a session; every failure becomes an answer), `lines.py` (a
 child process spoken to in JSON lines, with time limits), `limits.py` (settings, free memory and processes), `watcher.py`
 (owns the session and outlives the server), `helper.py` (inside the session, system Python: trees, refs, actions, texts),
-`atspi.py` (AT-SPI over D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes,
+`gestures.py` (pointer, keys and text as requests, and what changed after them), `windows.py` (placing windows, choosing
+what a picture shows), `place.py` (where a node is on the screen and what covers it), `proof.py` and `boxes.py` (its true place by what lights up), `engine.py` (the virtual pointer,
+keyboard and clipboard over Mutter), `keys.py` (names of keys), `picture.py` (screen casts to PNG), `extension.js` (the
+shell's side: places of windows), `atspi.py` (AT-SPI over D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes,
 removes folders).
 
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,

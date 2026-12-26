@@ -18,8 +18,9 @@
   the session's own configuration.
 - **libatspi looks for the accessibility bus by itself**, so no check comes before it. The helper speaks D-Bus directly.
 - **A killed document portal leaves its mount**, and the folder below cannot be deleted before `fusermount3 -uz`.
-- **The overview opens some time after the shell is on the bus** and covers the windows: wait until it was there, then
-  close it.
+- **The overview opens some time after the shell is on the bus** and covers the windows. `start-in-overview` is false in
+  the session's settings, and the session is ready only when the shell's own start is over: until then an invisible pane
+  takes every click.
 - **A killed shell is dead some time before it can be collected**, while its last threads end. Read as "still
   running", the answer blamed the bus and not the shell.
 - **A socket path holds 107 bytes.** A long runtime folder is refused at the start, not by an unclear bus error.
@@ -35,3 +36,35 @@
   one from before the fork, right after `prctl`. Until it runs its program it also carries no mark to find it by.
 - **A list that was read only in part cannot say what is new.** Keep who did not answer and leave their windows out.
 - **Say the name of a folder before making it**, so that whoever outlives its maker can remove it.
+- **GTK4 leaves its parents' padding out of the place it tells**, and the error adds up on the way down. A popover's place
+  is told in the surface of its parent, but it is a window of its own. A click straight at the told place hits the neighbour.
+- **A widget that lights up under the pointer shows a place, not a name.** With a padding as large as the step of the
+  buttons the neighbour lights up exactly where ours was told. Only a place that no other known node can explain counts.
+- **What is lit may be only a part of a widget**: the screen's edge, a scrolled parent or a layer cuts it, and then a
+  large neighbour shows a box as small as our button. A larger node is ruled out only by pointing beside the box, at
+  two points that one layer could not hide without hiding the box.
+- **An overlay scroll bar shows up when the pointer moves** and is lit together with the row under it. Measure what is
+  lit up and down at the pointer first, then sideways.
+- **A default for "no answer" is a wrong answer in waiting.** A toolkit whose name did not come in time was taken for one
+  that tells true places, and the click went to the neighbour. Silence ends the request.
+- **GTK4 has no accessibility call that identifies a node by sight**: `GrabFocus` answers "not supported" (4.22).
+- **A GTK4 button takes the focus on the press and acts on the release.** So the program can be asked in between what was
+  hit, and leaving the button before the release takes the click back. A switch and a list row take no focus then.
+- **A GTK4 expander is told as a button too, but takes no focus on the press and acts on the release wherever the
+  pointer is**; a notebook's tab acts on the press. The state `expandable` tells an expander from a button (4.22).
+- **A window opens with the focus on its first button**, and a press there moves nothing: move the focus on first.
+- **After a key GTK draws a frame around the focus for about 3 s.** When it goes, a comparison of pictures sees a change
+  beside the pointer that is none. Wait for it.
+- **A test that must fail on the old code has to be run on the old code.** A layout copied nearly right (26 instead of 28
+  pixels) passed there and proved nothing.
+- **Room at the end of a parent is not half its padding**: all of it may be on one side. The limit is the whole room.
+- **A program that does not answer is not a node that is gone.** Tell silence from the answer "no such object".
+- **Mutter 50 never enables the clipboard twice in one session**: after `DisableClipboard` the next `EnableClipboard`
+  fails with "Already enabled". Enable it once and take the offer back with an empty `SetSelection`.
+- **The shell reads every new clipboard offer at once**, before Ctrl+V. That read is not the program's.
+- **The shell calls a window maximised or minimised before its size or the focus has followed.** Wait for that too, or
+  the answer holds the old place.
+- **The button that the pointer just left is still lit for a moment.** Two pictures compared too soon show a neighbour.
+- **The first click of a new virtual pointer gets lost**: a program must learn of the device first (0.2 s).
+- **A test that lists files after its fixture took a picture cannot see the file that picture left.** Break the code on
+  purpose once and see the test fail.

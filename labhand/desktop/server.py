@@ -1,11 +1,12 @@
-"""The MCP server `labhand-desktop` (stdio): a hidden GNOME session on this machine, read and driven as text.
+"""The MCP server `labhand-desktop` (stdio): a hidden GNOME session on this machine, read, seen and driven.
 
 Run: labhand-desktop-mcp, or python -m labhand.desktop. Needs the `mcp` package, 1.x (>= 1.7) or 2.x. It needs none
-of the lab's settings. Every tool answers with one JSON object; docs/DESKTOP.md explains the fields.
+of the lab's settings. Every tool answers with one JSON object, ui_screenshot with a picture after it;
+docs/DESKTOP.md explains the fields.
 
 Provenance keys as in labhand/mcp_server.py. io.mast/channel is "untrusted" everywhere: a reason, too, can carry what
 a program printed. io.mast/consequential is true for what acts on the user's own machine: starting a program, running
-an action, setting a text.
+an action, setting a text, every input and what is done to a window.
 """
 import functools
 import inspect
@@ -20,12 +21,12 @@ import anyio.to_thread
 
 try:                                       # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
-    from mcp.types import TextContent, ToolAnnotations
+    from mcp.types import ImageContent, TextContent, ToolAnnotations
     _answer = lambda content: content      # noqa: E731
 except ImportError as _e1:
     try:                                   # mcp 2.x
         from mcp.server.mcpserver import MCPServer as _Server
-        from mcp_types import CallToolResult, TextContent, ToolAnnotations
+        from mcp_types import CallToolResult, ImageContent, TextContent, ToolAnnotations
         _answer = lambda content: CallToolResult(content=content)  # noqa: E731
     except ImportError as _e2:
         raise SystemExit("labhand-desktop needs the MCP SDK (mcp >= 1.7): pip install \"labhand[mcp]\"\n"
@@ -37,10 +38,20 @@ CHANNEL, CONSEQUENTIAL = "io.mast/channel", "io.mast/consequential"
 LEAVE_S = 3
 _TAKES = inspect.signature(_Server.tool).parameters
 _META, _ARGUMENTS = {}, {}
+_MIME = "mimeType" if "mimeType" in ImageContent.model_fields else "mime_type"
 
 
 def _text(answer):
     return json.dumps(answer, ensure_ascii=False)
+
+
+def _content(answer):
+    """The answer as JSON text; a picture in it becomes image content of its own, after the text."""
+    image = answer.pop("image", None)
+    if not image:
+        return _text(answer)
+    return _answer([TextContent(type="text", text=_text(answer)),
+                    ImageContent(type="image", data=image, **{_MIME: "image/png"})])
 
 
 class _DesktopServer(_Server):
@@ -85,8 +96,8 @@ def _tool(title, *, reads=False, repeatable=False, consequential=False, open_wor
 
         @functools.wraps(fn)
         async def run(*args, **kw):
-            return _text(await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw), abandon_on_cancel=True))
-        run.__annotations__ = {**fn.__annotations__, "return": str}
+            return _content(await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw), abandon_on_cancel=True))
+        run.__annotations__ = {**fn.__annotations__, "return": object}
         mcp.tool(annotations=notes, **more)(run)
         return fn
     return deco
@@ -143,6 +154,54 @@ def ui_act(ref: str, action: str = "", screen: str = "hidden"):
 def ui_set_text(ref: str, text: str, mode: str = "replace", screen: str = "hidden"):
     """Put text (any language) into an editable field and read it back. mode: replace, or insert at the cursor."""
     return session.set_text(ref, text, mode, screen=screen)
+
+
+@_tool("Picture of the hidden screen", reads=True)
+def ui_screenshot(ref: str = "", window: str = "", max_side: int = 1280, screen: str = "hidden"):
+    """A picture of the screen, of one window (id from desktop_status) or of one node. A pixel (px, py) of it is the
+    screen point origin + (px, py) / scale, for ui_click."""
+    return session.screenshot(ref, window, max_side, screen=screen)
+
+
+@_tool("Click", consequential=True, open_world=True)
+def ui_click(ref: str = "", x: int = -1, y: int = -1, button: str = "left", count: int = 1, modifiers: str = "",
+             screen: str = "hidden"):
+    """Click a node by ref (its window is raised if needed) or a point of the screen. button: left, right, middle;
+    count 2 is a double click; modifiers: `Ctrl+Shift`."""
+    return session.click(ref, x, y, button, count, modifiers, screen=screen)
+
+
+@_tool("Drag", consequential=True, open_world=True)
+def ui_drag(x1: int, y1: int, x2: int, y2: int, screen: str = "hidden"):
+    """Press the left button at (x1, y1) of the screen, move to (x2, y2) and let go."""
+    return session.drag(x1, y1, x2, y2, screen=screen)
+
+
+@_tool("Scroll", consequential=True, open_world=True)
+def ui_scroll(ref: str = "", x: int = -1, y: int = -1, down: int = 0, right: int = 0, screen: str = "hidden"):
+    """Turn the wheel over a node or a point: steps down and right, negative for up and left."""
+    return session.scroll(ref, x, y, down, right, screen=screen)
+
+
+@_tool("Press keys", consequential=True, open_world=True)
+def ui_key(keys: str, screen: str = "hidden"):
+    """Press a key or combination in the focused window: `Return`, `Ctrl+S`, `Alt+F4`; several in order with spaces:
+    `Tab Tab space`. For text use ui_type."""
+    return session.key(keys, screen=screen)
+
+
+@_tool("Type text", consequential=True, open_world=True)
+def ui_type(text: str, screen: str = "hidden"):
+    """Put text (any language) into what has the focus, at its cursor, in place of a selection."""
+    return session.type(text, screen=screen)
+
+
+@_tool("Place or close a window", consequential=True, open_world=True)
+def window_do(window: str, action: str, x: int = -1, y: int = -1, width: int = -1, height: int = -1,
+              screen: str = "hidden"):
+    """Do something to a window (id from desktop_status): focus, move (x, y), resize (width, height), maximize,
+    unmaximize, minimize or close. The place and size are read back."""
+    return session.window_do(window, action, x, y, width, height, screen=screen)
 
 
 def _leave():
