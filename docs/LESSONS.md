@@ -35,3 +35,27 @@
   one from before the fork, right after `prctl`. Until it runs its program it also carries no mark to find it by.
 - **A list that was read only in part cannot say what is new.** Keep who did not answer and leave their windows out.
 - **Say the name of a folder before making it**, so that whoever outlives its maker can remove it.
+
+## The user's own session
+
+- **The names of units do not tell what carries the session.** GNOME puts its services into `session.slice`, but the
+  keyring is in `app.slice`, and a program may stay in the shell's own unit. Look at slice, control group and executable.
+- **All panes of ccbridge can share one unit**, so a guard that goes by the unit alone also forbids a caller its own
+  child processes. Look at who started the process as well.
+- **Starting a unit can end the session too:** `gnome-session-restart-dbus.service` stops the bus, and a unit that conflicts
+  with a running one stops it.
+- **`wpctl` ends with 0 for a node that does not exist.** Read its text.
+- **`gsettings` writes a value in its own way** (`prefer-dark` becomes `'prefer-dark'`), so a comparison with the typed
+  text fails. Set it in a key file first and compare with what that gives.
+- **The description of a unit made with `systemd-run` is its command line**, and so is the journal line of its start:
+  secrets are there too.
+- **`systemctl show` prints `ExecStart` and `Description` raw.** An empty line in a command looks like the end of the unit,
+  and a line of it like another property. Read free text in a call of its own (`--value --property=ExecStart`).
+- **`journalctl --output=json` gives `null` for a message of more than 4096 bytes** although `--grep` found the text in it.
+  With `--all` it gives the whole.
+- **A log in colour has escape codes between a name and its value.** Take them out before looking for secrets:
+  all control characters, not only the known colours (`tput sgr0` ends with `\x0f` in screen and tmux).
+- **A pattern whose repeat can run over its own beginning costs the square of the text** (`\x9d[^\x07]*`), and no time
+  limit interrupts it. End the repeat at every character that can begin it, cut the text first, and time hostile texts.
+- **dconf keeps `dconf/user` in the runtime folder and in the configuration folder.** A test that uses one folder for both
+  has its database called corrupt, while `gsettings set` ends with 0. Read back what was set.

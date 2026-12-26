@@ -4,7 +4,8 @@
 GNOME session on the Linux machine it runs on, opens programs in it, reads their windows as text, presses their buttons
 and fills their fields, all through the accessibility layer. The user's screen shows nothing of it.
 
-Run it: `labhand-desktop-mcp`, or `python -m labhand.desktop` (stdio). It needs the extra `labhand[mcp]` and none of the
+Run it: `labhand-desktop-mcp`, or `python -m labhand.desktop` (stdio). With the option `--system` it also has six tools
+for the user's own machine ("System tools" below). It needs the extra `labhand[mcp]` and none of the
 lab's settings. From the distribution it uses `gnome-shell`, `dbus-daemon`, `pipewire`, `wireplumber`, `fusermount3` and
 `/usr/bin/python3` with `gi`.
 
@@ -46,6 +47,56 @@ the answer is `stale ref`. `screen="real"` is refused: the real screen is not bu
 
 Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`, and
 `app_open`, `ui_act` and `ui_set_text` carry `io.mast/consequential: true`.
+
+## System tools
+
+Only with `labhand-desktop-mcp --system`; without the option they are neither listed nor callable. They act on the
+**user's own** session and machine, not on the hidden one, need no `desktop_start`, and answer like the other tools. They
+use `systemctl`, `journalctl`, `wpctl`, `gsettings`, `gdbus` and `/proc`.
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `sys_notify` | `title, body="", urgency="normal"` | show a notification; `id`. urgency: `low`, `normal`, `critical` |
+| `sys_audio` | `action="status", target="", value=""` | outputs and inputs; `volume` 0-100, `mute` `on`/`off`, `default` |
+| `sys_services` | `action="list", unit="", scope="user"` | `list`, `status`, `start`, `stop`, `restart`; scope `system` is read only |
+| `sys_processes` | `name="", sort="cpu", limit=20, end=""` | the user's processes; `end="<pid>:<start time>"` sends SIGTERM |
+| `sys_journal` | `unit="", since="1h", priority="", text="", lines=50, scope="user"` | lines of the journal, newest last |
+| `sys_settings` | `action, schema, key="", value=""` | GNOME settings: `list`, `get`, `set` |
+
+`confirmed` means that the new state was read back: the unit's state, the end of the process, the volume, the setting. A
+change returns what was there before (`old`, `was`). A change that was asked for and did not show in time, or could not
+be read, is `unverified`. A setting is first tried in a throw-away key file, so GLib itself judges its type and range
+before the user's settings are touched. A default list stays under about 3,000 characters; `left_out` counts the rest.
+One call takes at most about 25 seconds.
+
+**No administrator.** No sudo, no pkexec, no dialog: what needs authorisation is `refused`. So is a call without a
+session bus or without the program. The journal of scope `system` needs a user who may read it.
+
+**Never stopped, restarted or ended:** the graphical session and shell, the session bus, PipeWire and WirePlumber, the
+portal, the keyring, ccbridge, the user's service manager, everything in `session.slice`, and the server with its
+parents. A unit is judged by its id and all its other names, slice, control group, executables, and by what its stop
+would take along; targets and slices are refused as a whole. A process is judged by its owner, control group and
+executable, and ccbridge's also by its command line, in whatever unit it runs. One in a protected unit is refused with
+it: a program that the shell started and left in its own unit, for instance. One exception: in a unit of ccbridge, which
+holds all its panes, the caller may end what it started itself. What cannot be told is refused, also when systemctl
+leaves out a property or a running unit has no control group. A unit is not started when that would stop one of these or
+end the session. The tables are in `labhand/desktop/system_guard.py`.
+
+**Never set** (reading is allowed): what locks or opens the machine, sends it to sleep, starts a program, opens the
+screen to others or leads the network traffic elsewhere; `toolkit-accessibility`; the keyring's and polkit's own. The table
+`REFUSED` in `labhand/desktop/system_settings.py` has the reason of each line.
+
+**Secrets.** In command lines, journal lines and descriptions, a value after a name like password, token, key or secret,
+after `Bearer`, in a URL's `user:password@`, or in a known form of token is shown as `***`. **This is a help, not a
+guarantee**: a secret without such a sign is shown. What a terminal obeys but does not show
+(colours, titles, control characters) is taken out first. Of a text of more than 50,000 characters only the beginning is
+looked at, and the answer says that it was cut. The
+present value of a setting that is replaced is returned as it is.
+
+All six carry `io.mast/channel: untrusted`; all but `sys_journal` carry `io.mast/consequential: true`.
+
+Tested: reading on the real session; notifications on a bus of the tests; services and processes on a unit of the tests; settings
+through dconf in a home of the tests. Changing the sound was tested against a stand-in for `wpctl` only.
 
 ## How it is kept apart
 
@@ -93,4 +144,4 @@ Environment variables of the server:
 
 ## Tests
 
-`tests/desktop/`. Those that start a real session skip, with the reason, where GNOME or `gi` is missing.
+`tests/desktop/`; the system tools: `test_system*.py`, whose refusals run against stand-ins, never the real session. Those that start a real session skip, with the reason, where GNOME or `gi` is missing.

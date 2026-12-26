@@ -1,12 +1,14 @@
 """The MCP server `labhand-desktop` (stdio): a hidden GNOME session on this machine, read and driven as text.
 
-Run: labhand-desktop-mcp, or python -m labhand.desktop. Needs the `mcp` package, 1.x (>= 1.7) or 2.x. It needs none
+Run: labhand-desktop-mcp, or python -m labhand.desktop. With --system it also has the tools of system.py, which act on
+the user's own session; without it they do not exist. Needs the `mcp` package, 1.x (>= 1.7) or 2.x. It needs none
 of the lab's settings. Every tool answers with one JSON object; docs/DESKTOP.md explains the fields.
 
 Provenance keys as in labhand/mcp_server.py. io.mast/channel is "untrusted" everywhere: a reason, too, can carry what
 a program printed. io.mast/consequential is true for what acts on the user's own machine: starting a program, running
 an action, setting a text.
 """
+import argparse
 import functools
 import inspect
 import json
@@ -161,6 +163,13 @@ def _end_with_input():
 
 
 def main():
+    parser = argparse.ArgumentParser(prog="labhand-desktop-mcp", allow_abbrev=False,
+                                     description="MCP server (stdio): a hidden GNOME session on this machine")
+    parser.add_argument("--system", action="store_true", help="also offer the tools for the user's own machine: "
+                        "notifications, sound, services, processes, journal, GNOME settings")
+    if parser.parse_args().system:
+        from .system import register
+        register(_tool)
     threading.Thread(target=_end_with_input, daemon=True).start()
     try:
         mcp.run()
