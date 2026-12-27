@@ -167,7 +167,10 @@ trees, refs, actions, texts), `gestures.py` (pointer, keys and text as requests,
 `windows.py` (placing windows, choosing what a picture shows), `place.py` (where a node is on the screen and what covers
 it), `proof.py` and `boxes.py` (its true place by what lights up), `press.py` (asks the program what was pressed before
 the button is let go), `engine.py` (the virtual pointer, keyboard and clipboard over Mutter), `keys.py` (names of keys),
-`picture.py` (screen casts to PNG), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
+`picture.py` (screen casts to PNG), `reading.py` (text from a picture by tesseract: places, search, masks, caps) over
+`paper.py` (makes dark letters on white of a screen), `recording.py` (the server's side of a recording), `recorder.py`
+(the process in the session that writes and checks the video), `videos.py` (its files: limits, handing out),
+`answers.py` (the form of an answer), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
 D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders),
 `workflow.py` (keeps the session's steps and saves them), `workflow_file.py` (the file: its form, limits and checks),
 `workflow_run.py` (the replay), `naming.py` (inside the session: names a node, window or point and finds it again).

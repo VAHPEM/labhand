@@ -1,8 +1,10 @@
-"""What the helper does with windows and pictures: the requests behind window_do, ui_screenshot and desktop_status."""
+"""What the helper does with windows and pictures: the requests behind window_do, ui_screenshot, ui_read and
+desktop_status."""
 import os
 import time
 
 import guard
+import reading
 from place import NotThere
 
 SETTLE_S = 2.0                             # a window answers a new size or place in its own time
@@ -15,6 +17,10 @@ class Refuse(Exception):
     def __init__(self, reason, status="refused"):
         super().__init__(reason)
         self.status = status
+
+
+def _places(windows):
+    return [(w["id"], w["frame"], w["minimized"]) for w in windows]
 
 
 def listed(w):
@@ -73,8 +79,9 @@ class Windows:
             why += f": {focus['title']!r} ({focus['id']})"
         return {**out, "ok": False, "status": "unverified", "reason": why}
 
-    def screenshot(self, q, end):
-        import picture                     # GStreamer is loaded when the first picture is wanted
+    def _shown(self, q, end):
+        """What a picture of the request's node, window or whole screen has to show: (its part of the screen, the window
+        or None, the window's cast when another one covers it, what to say about it)."""
         crop, cast, note, name = [0, 0, *self.screen.size], None, {}, q["window"]
         if q["ref"]:
             try:
@@ -88,28 +95,64 @@ class Windows:
         window = next((w for w in there if w["id"] == name), None)
         if name and not window:
             raise Refuse(f"no window {name!r}; desktop_status lists them")
-        origin = [0, 0]
         if window:
             if window["minimized"]:
                 raise Refuse("the window is minimized, so it has no picture: window_do(window, 'focus') first")
             crop = crop if q["ref"] else list(window["frame"])
             if over := self._covering(window, crop, there):
-                cast, origin = window["cast"], None
+                cast = window["cast"]
                 note["covered_by"] = over
         x, y = max(0, crop[0]), max(0, crop[1])
         crop = [x, y, min(crop[0] + crop[2], self.screen.size[0]) - x, min(crop[1] + crop[3], self.screen.size[1]) - y]
         if crop[2] < 1 or crop[3] < 1:
             raise Refuse("nothing of it is on the screen")
         guard.check(self.state, os.environ)            # GStreamer finds PipeWire by the environment
-        if cast:                           # the cast of a window shows its frame or, with the shadow, its surface
-            crop = [crop[0] - window["frame"][0], crop[1] - window["frame"][1], *crop[2:]]
+        return crop, window, cast, {**({"window": name} if name else {}), **note}
+
+    def _taken(self, make, crop, window, cast):
+        """(what `make` gives for the part of the screen, or for that of the window's cast; what to add to a place in it
+        to have the screen's)."""
+        import picture                     # GStreamer is loaded when the first picture is wanted
+        away = window["buffer"][:2] if cast else (0, 0)        # the cast of a window begins with its shadow
         try:
-            out = picture.take(self.helper.session.con, crop, cast, q["max_side"], end)
+            return make([crop[0] - away[0], crop[1] - away[1], *crop[2:]]), away
         except picture.NoPicture as e:
             raise Refuse(str(e), "unverified") from None
+
+    def screenshot(self, q, end):
+        import picture
+        crop, window, cast, note = self._shown(q, end)
+        out, away = self._taken(lambda part: picture.take(self.helper.session.con, part, cast, q["max_side"], end),
+                                crop, window, cast)
         cropped, _size = out.pop("crop"), out.pop("cast")
-        out["origin"] = cropped[:2] if origin else [window["frame"][0] + cropped[0], window["frame"][1] + cropped[1]]
-        return {**out, **({"window": name} if name else {}), **note}
+        return {**out, "origin": [away[0] + cropped[0], away[1] + cropped[1]], **note}
+
+    def read(self, q, end):
+        import picture
+        langs = q["lang"].split("+")
+        try:
+            reading.ready(q["program"], langs, end)
+            before = self.screen.windows(end)
+            crop, window, cast, note = self._shown(q, end)
+            (small, large, cropped), away = self._taken(
+                lambda part: picture.grey(self.helper.session.con, part, cast, reading.ENLARGE, reading.PIXELS_MAX, end),
+                crop, window, cast)
+            tables = reading.recognise(q["program"], langs, *small, *large, end)
+        except reading.NotRead as e:
+            raise Refuse(str(e), e.status) from None
+        origin, note = [away[0] + cropped[0], away[1] + cropped[1]], {k: v for k, v in note.items() if k != "box"}
+        out, why = reading.answer(tables, large[1][0] / small[1][0], origin, q["find"]), []
+        after = self.screen.windows(end)
+        mine = [w for w in (before, after) for w in w if window and w["id"] == window["id"]]
+        if window and len(mine) < 2:
+            raise Refuse("the window was closed while it was read", "unverified")
+        if mine[0]["frame"] != mine[1]["frame"] if window else _places(before) != _places(after):
+            out["status"] = "unverified"
+            why.append("a window moved, opened or closed while it was read: read again before you click")
+        if "covered_by" in note:
+            why.append("other windows lie over it: window_do(window, 'focus') before you click one of these points")
+        out["reason"] = "; ".join([*filter(None, [out.get("reason")]), *why])
+        return {**out, **note}
 
     def _covering(self, window, crop, there):
         """Titles of windows that lie over this part of the window; its own menus and dialogs belong to it."""

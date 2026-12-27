@@ -434,9 +434,13 @@ def test_a_bad_system_step_refuses_the_whole_file(fake, run, monkeypatch, tool, 
     assert "step 2: " + real[tool](**args)["reason"] == r["reason"]
 
 
+NO_STEPS = {"desktop_stop", "desktop_status", "ui_tree", "ui_find", "ui_screenshot", "ui_read", "record_start",
+            "record_stop", "workflow_save", "workflow_run", "sys_processes", "sys_journal"}
+
+
 def test_the_table_of_steps_fits_the_tools():
-    """Every tool that acts is a step or left out on purpose, and its method takes the tool's arguments in order."""
-    acting = {n for n in server._FUNCTIONS if server._META[n]["io.mast/consequential"]} - {
-        "workflow_save", "workflow_run"}
-    assert acting | {"desktop_start"} == {t for t in workflow_file.STEPS if not t.startswith("sys_")}
+    """Every tool of the server, with --system too, is a step or named here as none: a new one must be decided on."""
+    names = set(server._FUNCTIONS)
+    register(lambda *_a, **_k: lambda function: names.add(function.__name__))
+    assert not NO_STEPS & set(workflow_file.STEPS) and names == NO_STEPS | set(workflow_file.STEPS)
     assert set(workflow.TEXTS) <= set(workflow_file.STEPS)

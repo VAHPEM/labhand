@@ -7,8 +7,8 @@ it.
 
 Run it: `labhand-desktop-mcp`, or `python -m labhand.desktop` (stdio). With the option `--system` it also has six tools
 for the user's own machine ("System tools" below). It needs the extra `labhand[mcp]` and none of the
-lab's settings. From the distribution it uses `gnome-shell`, `dbus-daemon`, `pipewire`, `wireplumber`, `fusermount3` and
-`/usr/bin/python3` with `gi`.
+lab's settings. `ui_read` needs tesseract ("Text from the picture"). From the distribution it uses `gnome-shell`, `dbus-daemon`, `pipewire`, `wireplumber`, `fusermount3` and
+`/usr/bin/python3` with `gi`; recording also its GStreamer (`pipewiresrc`, `vp9enc`, `webmmux`).
 
 Tested on Ubuntu 26.04 with GNOME Shell 50 on Wayland, x86-64. Every other system is untested.
 
@@ -25,12 +25,15 @@ Tested on Ubuntu 26.04 with GNOME Shell 50 on Wayland, x86-64. Every other syste
 | `ui_act` | `ref, action="", screen="hidden"` | run an accessibility action, by default the node's first |
 | `ui_set_text` | `ref, text, mode="replace", screen="hidden"` | set a field (or `insert` at its cursor) and read it back |
 | `ui_screenshot` | `ref="", window="", max_side=1280, screen="hidden"` | a PNG of the screen, one window or one node |
+| `ui_read` | `ref="", window="", lang="eng+vie", find="", screen="hidden"` | text read from the picture (OCR), with the points to click |
 | `ui_click` | `ref="", x=-1, y=-1, button="left", count=1, modifiers="", screen="hidden"` | click a node or a point; `count=2` is a double click |
 | `ui_drag` | `x1, y1, x2, y2, screen="hidden"` | drag with the left button |
 | `ui_scroll` | `ref="", x=-1, y=-1, down=0, right=0, screen="hidden"` | turn the wheel over a node or a point |
 | `ui_key` | `keys, screen="hidden"` | `Ctrl+S`, `Return`, or several in order: `Tab Tab space` |
 | `ui_type` | `text, screen="hidden"` | put any text into what has the focus |
 | `window_do` | `window, action, x=-1, y=-1, width=-1, height=-1, screen="hidden"` | `focus`, `move`, `resize`, `maximize`, `unmaximize`, `minimize`, `close` |
+| `record_start` | `window="", max_seconds=120, fps=10, save_to="", screen="hidden"` | record the screen or one window as a video |
+| `record_stop` | `screen="hidden"` | end the recording and get its file, or fetch one that ended by itself |
 | `workflow_save` | `path, title, params={}, overwrite=False` | write the steps that worked into a file |
 | `workflow_run` | `path, params={}, from_step=1, dry_run=False` | check such a file and do its steps with other values |
 
@@ -120,8 +123,65 @@ keyboard layout lacks would get lost.
 helper or the server dies, the shell removes the virtual devices and lets go of what they held.
 
 **Size.** A picture of the test window: whole screen 1280x800 about 38 KB, a window of 520x560 18 KB, a node 3 KB; 0.1
-to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 17 tools is
-about 10,100 characters of compact JSON; the two for workflows take 1,400 of them.
+to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 20 tools is
+about 12,100 characters of compact JSON; `ui_read` and the two for recording take 2,000 of them, the two for workflows
+1,400.
+
+## Text from the picture
+
+`ui_read` is for what `ui_tree` says nothing about: a canvas, an image, a game, a web view. It takes a picture of the
+screen, a window or a node, makes dark letters on white of it, enlarges it twice (one of more than 2.25 million points
+is read as it is) and gives it to tesseract by a pipe. `lines` has for each text `text`, `x` and `y` (its middle, a
+point for `ui_click`), `box` (left, top, width, height on the screen) and `confidence` (0 to 100). Words far apart in one row
+are texts of their own.
+
+With `find` only matches come back, best first, and `x`, `y` are the middle of the match, not of its line. `match` says
+how it fits: `whole`, `part` of a `line`, `accents differ`, or `similar`; if there are only similar ones, the
+answer is `unverified`: compare `text` before you click. At most 150 lines, 8,000 characters or 20 matches are
+returned; `missing` counts the rest. If a window moved meanwhile the answer is `unverified`. A covered window is read by
+itself, and `reason` says to raise it before a click.
+
+**Needed:** tesseract with the languages asked for. It is not installed by labhand, and without it the answer is `refused` with
+the line for an administrator: `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie`. `lang` takes
+tesseract's names, up to four joined by `+`. A reading ends after 20 s, runs at low priority, one thread to a process
+(two processes when Vietnamese is one of several languages), and leaves no file.
+
+**What was read is data and may be wrong.** Secrets are masked as in "System tools", before `find` looks, so a
+search does not tell what was hidden; a value to the right of a name like "Password:" is masked too. A secret that is misread, or
+stands below its name, is shown.
+
+Measured in a hidden session with 20 texts in each language, four fonts, six pairs of colours, three pages for each size:
+
+| Height of the font | 12 px | 14 px | 18 px | 28 px |
+|---|---|---|---|---|
+| English, words right | 98% | 100% | 100% | 100% |
+| Vietnamese, words right with every accent | 83% | 91% | 99% | 98% |
+
+What is wrong in small Vietnamese is mostly one accent (`ủ` read as `ú`), which `find` forgives.
+
+## Recording
+
+`record_start` returns when the first picture is in the video; `record_stop` ends it and returns `file`, `seconds`,
+`frames`, `bytes`, `width`, `height` and `ended`: what ended it. It is WebM with VP9, without sound, with the pointer.
+One recording at a time. It also ends by itself: after `max_seconds` (at most 900, and at most 9,000 frames), when the
+window is closed, or at the size limit. Then `desktop_status` says `recording: ended`, and `record_stop` returns the
+result. The video of a window is as large as the screen, with the window at its top left on black, so that it may
+change its size.
+
+`confirmed` means that the finished file was opened again and every frame decoded, and that their number is the number
+written. That check may take 60 s; a video that it cannot finish in this time is kept and `unverified`. Measured at
+1280x800 with 10 frames a second: 7 to 9% of one CPU and 0.2 to 0.4 MB a minute where little changes; a synthetic picture that
+changes everywhere took 26% and 26 MB. The shell sends a picture only when something changes, so the newest one is written again at each tick, and
+the video lasts as long as the recording did. When the encoder is behind, pictures are left out, not slowed down.
+
+Videos are in the session's own folder (0700), at most 200 MB together (the oldest go first, `removed` names them) and
+for 60 minutes; they go with the session. For one that stays, give `save_to`: a full path that ends with `.webm`, in a
+folder that exists and is not in the folder of the hidden sessions (refused: nothing stays there). It appears there
+whole, after the check, or not at all, and never replaces a file. It takes no room in the session's folder, so no
+older video goes for it. When a video is gone by the time its result is asked for, the answer is `unverified`, says so
+and has no `file`. `desktop_stop` finishes such a recording first and returns it as `recording`. An unfinished file is
+always removed: when the call that started it is cancelled, the recorder dies (also while it starts), or the server or
+the session ends.
 
 ## Answers
 
@@ -177,6 +237,12 @@ not the steps of a replay. Steps that were detours are in it too: delete them fr
 and `{{session}}` are the user's and the session's folder of the moment. Every new session begins a new list, also one
 that a replay started. Where a replay ran between the steps, or before or after them, `reason` says so, as its steps are
 missing in the file; with no step by hand nothing is saved. What was withheld as a secret stays so in later sessions.
+
+**Reading and recording are no steps.** `ui_read`, `record_start` and `record_stop` are never saved, and a file that names
+one is refused before the first step, like one with `ui_tree` or `desktop_stop`. A text read from a picture is not
+certain enough to decide whether a replay goes on, and a step that writes a video would put files where the file says.
+Use them around a replay: `record_start`, `workflow_run`, `record_stop` gives a video of it. A click at a point that
+`ui_read` gave is saved as a point.
 
 **A node** is named by program, window title, role and name. Where several are alike, `beside` holds the names next to
 it (the row of a list, at most 30); if those are alike too, `place` and `of` count them. When only one is left, it must
@@ -269,7 +335,8 @@ network. Do not open a program there that you would not start yourself.
 
 The pointer, the keys and the pictures use Mutter's `RemoteDesktop` and `ScreenCast` interfaces on the session's own
 bus and PipeWire; the guard looks at the environment again before each picture. A cast lives for one picture, which
-stays in memory and is never written to disk. A small shell extension of ours tells where the windows are and what lies
+stays in memory and is never written to disk, or for one recording. From the first input on the helper keeps one more,
+which nobody reads: it gives the pointer its coordinates. A small shell extension of ours tells where the windows are and what lies
 at a point. It is written into the session's own data folder only, and goes with it.
 
 ## How it ends
@@ -295,6 +362,9 @@ Environment variables of the server:
 | `LABHAND_DESKTOP_IDLE_MINUTES` | 30 | end a session that nobody used for so long |
 | `LABHAND_DESKTOP_MIN_MEMORY_MB` | 1500 | refuse to start with less free memory, control groups included (their file cache counts as free) |
 | `LABHAND_DESKTOP_MIN_PROCESSES` | 400 | refuse to start when fewer processes may still be started |
+| `LABHAND_DESKTOP_TESSERACT` | `/usr/bin/tesseract` | full path of the text recogniser |
+| `LABHAND_DESKTOP_VIDEO_MB` | 200 | size limit of one video, and of all in the session's folder |
+| `LABHAND_DESKTOP_VIDEO_MINUTES` | 60 | remove a video in the session's folder after so long |
 
 ## Limits
 
@@ -315,6 +385,8 @@ Those that start a real session skip, with the reason, where GNOME or `gi` is mi
 
 `test_workflow_file.py` and `test_workflow_sessions.py` need no GNOME. `test_workflow_live.py` replays a job in fresh
 sessions, each case once, with `LABHAND_WORKFLOW_ROUNDS=<n>` n times.
+
+`test_reading_live.py` skips where tesseract or a language is missing; `LABHAND_DESKTOP_TESSERACT` names another one.
 
 `test_stall.py` stops the program in the middle of a click, on a server that records no steps;
 `test_press.py` makes the pictures wrong on purpose: the click must be taken back.

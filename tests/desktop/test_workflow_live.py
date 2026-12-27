@@ -90,6 +90,23 @@ def test_a_session_begun_by_a_replay(flow, runtime, tmp_path):
     assert not any(x in text for x in (first, second, CODE, "mật ong", "old session")), text
 
 
+def test_a_replay_while_the_screen_is_recorded(flow, runtime, tmp_path):
+    """The video goes on over the whole replay and leaves it right; neither tool becomes a step."""
+    record, video = tmp_path / "r.json", tmp_path / "replay.webm"
+    with Server(runtime) as s:
+        assert s.call("desktop_start")["ok"]
+        assert s.call("record_start", max_seconds=300, fps=5, save_to=str(video))["ok"]
+        r = replay(s, flow[0], record)
+        assert r["ok"] and len(r["steps"]) == 13, r
+        assert s.call("desktop_status")["recording"] == "running"
+        done = s.call("record_stop")
+        assert done["status"] == "confirmed" and video.stat().st_size and done["seconds"] >= r["seconds"] - 1, (done, r)
+        saved = s.call("workflow_save", path=str(tmp_path / "s.json"), title="only the start was by hand")
+        assert saved["steps"] == ["1 desktop_start"] and "a replay ran after the last step" in saved["reason"], saved
+    told = received(record)
+    assert told["saved"] and told["wrong"] == 0 and told["secret"] == "mật ong", told
+
+
 def step_of(flow, tool, nth=0):
     return [n for n, s in enumerate(flow[1]["steps"], 1) if s["tool"] == tool][nth]
 

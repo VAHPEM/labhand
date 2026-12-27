@@ -72,3 +72,17 @@ def test_a_password_that_a_replay_typed(fake, run, tmp_path):
     call_tool(fake, "app_open", argv=["/bin/x", "mật ong"])
     r, data = save(tmp_path)
     assert data["steps"][0]["args"]["argv"][1] == "{{secret_1}}" and r["without_value"] == ["secret_1"]
+
+
+@pytest.mark.parametrize("tool, args", [("ui_read", {"find": "Save"}), ("record_start", {"save_to": "/data/new.webm"}),
+                                        ("record_stop", {})])
+def test_reading_and_recording_are_no_steps(fake, run, tmp_path, tool, args):
+    """By hand they are not kept, nor the path of a video; a file that names one is refused before its first step."""
+    call_tool(fake, "ui_act", ref="a1")
+    assert call_tool(fake, tool, **args)["ok"]
+    r, data = save(tmp_path)
+    assert r["status"] == "confirmed" and [s["tool"] for s in data["steps"]] == ["ui_act"], (r, data)
+    assert "webm" not in json.dumps(data)
+    fake.done.clear()
+    r = run(PRESS, {"tool": tool, "args": args})
+    assert r["status"] == "refused" and r["reason"].startswith("step 2: ") and fake.done == [], r

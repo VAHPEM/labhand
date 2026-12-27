@@ -7,11 +7,13 @@ import contextlib
 import functools
 import json
 import os
+import re
 import sys
 import threading
 import time
 
-from . import guard, keys, limits, procs
+from . import guard, keys, limits, procs, recording, videos
+from .answers import No, plain, result, whole
 from .lines import Gone, Lines, Slow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,30 +22,9 @@ BARE = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "
 START_S, STOP_S, ASK_S, BUSY_S = 75, 30, 15, 30
 TEXT_MAX = 20000
 BUSY = "another call is still running"
+READ_S = 35                                # tesseract's own limit is 20 s (reading.py), the picture comes before it
+LANGS = re.compile(r"[A-Za-z]{3,8}(_[A-Za-z]{3,8}){0,2}(\+[A-Za-z]{3,8}(_[A-Za-z]{3,8}){0,2}){0,3}")
 ACTIONS = ("focus", "move", "resize", "maximize", "unmaximize", "minimize", "close")
-
-
-class No(Exception):
-    """The answer is no: ok is false, and the status is `refused` unless something may have happened."""
-
-    def __init__(self, reason, status="refused", **fields):
-        super().__init__(reason)
-        self.status, self.fields = status, fields
-
-
-def result(ok=True, status="confirmed", reason="", **fields):
-    return {"ok": ok, "status": status, "reason": reason, **fields}
-
-
-def whole(name, value, low, high):
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise No(f"{name} must be a whole number from {low} to {high}")
-
-
-def plain(name, value, limit=1000):
-    broken = not isinstance(value, str) or "\0" in value or any("\ud800" <= c <= "\udfff" for c in value)
-    if broken or len(value) > limit:
-        raise No(f"{name} must be text without NUL, at most {limit} characters")
 
 
 def target(ref, x, y):
@@ -86,6 +67,7 @@ class Session:
         self.watcher = self.helper = self.state = None
         self.remains = None                # the state of an ended session of which something could not be removed
         self.over = "no hidden session is running: call desktop_start"
+        self.recording = self.recorded = None      # the recording that runs or was not asked for, the last result
         self.helpers = 0                   # refs of an earlier helper or session never name a node of a later one
 
     @contextlib.contextmanager
@@ -108,14 +90,16 @@ class Session:
     def _ended(self, reason):
         """The session is over: remove what may remain, and remember why. Returns what could not be removed."""
         with self.ending:
-            helper, watcher, state = self.helper, self.watcher, self.state
-            self.helper = self.watcher = self.state = None
+            helper, watcher, state, tape = self.helper, self.watcher, self.state, self.recording
+            self.helper = self.watcher = self.state = self.recording = self.recorded = None
             self.over = f"the hidden session has ended ({reason}): call desktop_start for a new one"
             if watcher:
                 watcher.close(STOP_S)      # closing our end is what makes the watcher clean up
                 state = state or watcher.state     # it ended while it started: it told the folder before making it
             if helper:
                 helper.close(1)
+            if tape and not tape.result:
+                tape.drop()
             return self._clean(state) if state else {}
 
     def _clean(self, state):
@@ -203,6 +187,7 @@ class Session:
                 raise No(f"a hidden session of {size[0]}x{size[1]} is running: call desktop_stop first")
             return result(reason="it was running already", started=False, width=width, height=height)
         idle = limits.setting("IDLE_MINUTES", limits.IDLE_MINUTES, 0.01, 1440)
+        keep = limits.setting("VIDEO_MINUTES", videos.MINUTES, 0.01, 1440)
         if why := limits.shortage():
             raise No(why)
         for program in ("/usr/bin/gnome-shell", "/usr/bin/dbus-daemon", "/usr/bin/pipewire", "/usr/bin/wireplumber",
@@ -212,7 +197,8 @@ class Session:
         root, began = guard.root_folder(os.environ), time.monotonic()
         self.watcher = Lines([sys.executable, HERE + "/watcher.py"], BARE)
         try:
-            self.watcher.send({"root": root, "width": width, "height": height, "idle_s": idle * 60},
+            self.watcher.send({"root": root, "width": width, "height": height, "idle_s": idle * 60,
+                               "video_s": keep * 60},
                               time.monotonic() + 5)
             event = self.watcher.wait_event(("ready", "ended"), START_S)
         except (Gone, Slow) as e:
@@ -236,13 +222,16 @@ class Session:
             if self.remains and (left := self._clean(self.remains)):
                 raise No(f"something of the last session remains: {left}", "unverified")
             return result(reason="no hidden session was running")
+        video = {}
+        if self.recording and self.recording.save_to:  # the others go with the session's folder
+            video = {"recording": self.recording.finish()}
         try:
             self.watcher.send({"op": "stop"}, time.monotonic() + 2)
         except (Gone, Slow):
             pass
         if left := self._ended("desktop_stop"):
-            raise No(f"something of the session remains: {left}", "unverified")
-        return result()
+            raise No(f"something of the session remains: {left}", "unverified", **video)
+        return result(**video)
 
     @answered
     def status(self):
@@ -252,7 +241,8 @@ class Session:
             return result(reason=str(e), running=False)
         size = {"width": self.state["width"], "height": self.state["height"]}
         answer = self._ask("status")
-        return {**answer, "running": True, **size}
+        tape = {"recording": "running" if self.recording.running() else "ended"} if self.recording else {}
+        return {**answer, "running": True, **size, **tape}
 
     @answered
     def open(self, argv, wait_s=10):
@@ -337,6 +327,19 @@ class Session:
         return self._ask("screenshot", ref=ref, window=window, max_side=max_side)
 
     @answered
+    def read(self, ref="", window="", lang="eng+vie", find=""):
+        for key, value in (("ref", ref), ("window", window), ("lang", lang), ("find", find)):
+            plain(key, value)
+        if ref and window:
+            raise No("give a ref or a window, not both")
+        if not LANGS.fullmatch(lang):
+            raise No("lang must be one to four languages as tesseract names them, such as 'vie' or 'eng+vie'")
+        if find and not find.strip():
+            raise No("find has no text in it")
+        program = limits.program("TESSERACT", "/usr/bin/tesseract")
+        return self._ask("read", READ_S, ref=ref, window=window, lang=lang, find=find, program=program)
+
+    @answered
     def click(self, ref="", x=-1, y=-1, button="left", count=1, modifiers=""):
         target(ref, x, y)
         if button not in ("left", "right", "middle"):
@@ -397,3 +400,8 @@ class Session:
         if not needs and any(value != -1 for value in place.values()):
             raise No(f"{action} takes no place or size")
         return self._ask("window_do", window=window, action=action, **place)
+
+    # --- recording
+
+    record_start, record_stop = answered(recording.start), answered(recording.stop)
+    cancelled = recording.cancelled
