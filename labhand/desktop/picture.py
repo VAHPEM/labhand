@@ -44,24 +44,29 @@ def _newest(sink, end):
     return frame
 
 
-def _frame(con, window, end):
+@contextlib.contextmanager
+def cast(con, window, end, pointer=False, closed=None):
+    """The PipeWire node of a cast of the screen or of a window (its cast id), open as long as the block runs.
+    `closed` is called when the shell ends it: the window is gone."""
     def call(path, interface, method, signature=None, *values):
         body = GLib.Variant(signature, values) if signature else None
         out = con.call_sync(SC, path, interface, method, body, None, 0, CALL_MS, None)
         return out.unpack() if out else ()
 
     session = call("/org/gnome/Mutter/ScreenCast", SC, "CreateSession", "(a{sv})", {})[0]
-    watch = None
+    watches = []
     try:
-        how = {"cursor-mode": GLib.Variant("u", 0)}      # without the pointer: it would cover what it points at
+        if closed:
+            watches.append(con.signal_subscribe(None, SC + ".Session", "Closed", session, None, 0, lambda *a: closed()))
+        how = {"cursor-mode": GLib.Variant("u", int(pointer))}     # in a picture it would cover what it points at
         if window:
             how["window-id"] = GLib.Variant("t", int(window))
             stream = call(session, SC + ".Session", "RecordWindow", "(a{sv})", how)[0]
         else:
             stream = call(session, SC + ".Session", "RecordMonitor", "(sa{sv})", "", how)[0]
         nodes, context = [], GLib.MainContext.default()
-        watch = con.signal_subscribe(None, SC + ".Stream", "PipeWireStreamAdded", stream, None, 0,
-                                     lambda *a: nodes.append(a[5].unpack()[0]))
+        watches.append(con.signal_subscribe(None, SC + ".Stream", "PipeWireStreamAdded", stream, None, 0,
+                                            lambda *a: nodes.append(a[5].unpack()[0])))
         call(session, SC + ".Session", "Start")
         until = min(end, time.monotonic() + 5)
         while not nodes:
@@ -69,24 +74,29 @@ def _frame(con, window, end):
                 raise NoPicture("the screen cast did not start")
             if not context.iteration(False):
                 time.sleep(0.002)
-        pipe = Gst.parse_launch(f"pipewiresrc path={nodes[0]} ! videoconvert ! video/x-raw,format=RGB ! "
-                                "appsink name=sink max-buffers=1 drop=true sync=false")
-        return _run(pipe, end, _newest)
+        yield nodes[0]
     finally:
-        if watch:
+        for watch in watches:
             con.signal_unsubscribe(watch)
         with contextlib.suppress(GLib.Error):
             call(session, SC + ".Session", "Stop")
 
 
-def _png(frame, crop, size, end):
-    """The part `crop` (x, y, width, height) of a frame in the wanted size, as PNG."""
+def _frame(con, window, end):
+    with cast(con, window, end) as node:
+        pipe = Gst.parse_launch(f"pipewiresrc path={node} ! videoconvert ! video/x-raw,format=RGB ! "
+                                "appsink name=sink max-buffers=1 drop=true sync=false")
+        return _run(pipe, end, _newest)
+
+
+def _made(frame, crop, size, how, end):
+    """The part `crop` (x, y, width, height) of a frame in the wanted size, written by the element `how`."""
     have = frame.get_caps().get_structure(0)
     right = have.get_value("width") - crop[0] - crop[2]
     bottom = have.get_value("height") - crop[1] - crop[3]
     pipe = Gst.parse_launch(f"appsrc name=src format=time ! videocrop left={crop[0]} top={crop[1]} right={right} "
                             f"bottom={bottom} ! videoscale method=lanczos ! video/x-raw,width={size[0]},"
-                            f"height={size[1]},pixel-aspect-ratio=1/1 ! pngenc snapshot=true ! appsink name=sink "
+                            f"height={size[1]},pixel-aspect-ratio=1/1 ! {how} ! appsink name=sink "
                             "sync=false")
     pipe.get_by_name("src").set_property("caps", frame.get_caps())
 
@@ -95,27 +105,48 @@ def _png(frame, crop, size, end):
         pipe.get_by_name("src").emit("end-of-stream")
         out = _pull(sink, min(5, end - time.monotonic()))
         if not out:
-            raise NoPicture("the picture could not be written as PNG")
+            raise NoPicture("the picture could not be made")
         buffer = out.get_buffer()
         return buffer.extract_dup(0, buffer.get_size())
     return _run(pipe, end, work)
 
 
-def take(con, crop, window, max_side, end):
-    """{data, width, height, scale}: the screen's part `crop`, or of a whole window (its cast id) the part `crop`."""
-    Gst.init(None)
-    frame = _frame(con, window, end)
+def _part(frame, crop):
+    """(the part `crop` as far as the frame has it, the frame's width and height)."""
     have = frame.get_caps().get_structure(0)
     width, height = have.get_value("width"), have.get_value("height")
     x, y = min(max(0, crop[0]), width - 1), min(max(0, crop[1]), height - 1)
     w, h = min(crop[2], width - x), min(crop[3], height - y)
     if w < 1 or h < 1:
         raise NoPicture("there is nothing of it on the screen")
+    return (x, y, w, h), (width, height)
+
+
+def take(con, crop, window, max_side, end):
+    """{data, width, height, scale}: the screen's part `crop`, or of a whole window (its cast id) the part `crop`."""
+    Gst.init(None)
+    frame = _frame(con, window, end)
+    (x, y, w, h), (width, height) = _part(frame, crop)
     scale = min(1.0, max_side / max(w, h))
     size = max(1, round(w * scale)), max(1, round(h * scale))
-    data = _png(frame, (x, y, w, h), size, end)
+    data = _made(frame, (x, y, w, h), size, "pngenc snapshot=true", end)
     return {"image": base64.b64encode(data).decode(), "width": size[0], "height": size[1], "scale": round(scale, 5),
             "crop": [x, y, w, h], "cast": [width, height]}
+
+
+def grey(con, crop, window, enlarge, pixels, end):
+    """(the part `crop` in grey, one byte to a pixel; the same enlarged, unless that has more than `pixels`), each as
+    (bytes, (width, height)); and the part itself."""
+    Gst.init(None)
+    frame, out = _frame(con, window, end), []
+    crop, _ = _part(frame, crop)
+    for factor in (1, enlarge if crop[2] * crop[3] * enlarge ** 2 <= pixels else 1):
+        width, height = crop[2] * factor, crop[3] * factor
+        data = _made(frame, crop, (width, height), "videoconvert ! video/x-raw,format=GRAY8", end)
+        if (line := len(data) // height) != width:     # GStreamer fills each row up to four bytes
+            data = b"".join(data[y * line:y * line + width] for y in range(height))
+        out.append((data, (width, height)))
+    return (*out, crop)
 
 
 def screen(con, end):

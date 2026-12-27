@@ -18,11 +18,13 @@ TOOLS = {"desktop_start": {"screen", "width", "height"}, "desktop_stop": {"scree
          "app_open": {"argv", "wait_s", "screen"}, "ui_tree": {"app", "max_nodes", "screen"},
          "ui_find": {"role", "name", "app", "screen"}, "ui_act": {"ref", "action", "screen"},
          "ui_set_text": {"ref", "text", "mode", "screen"}, "ui_screenshot": {"ref", "window", "max_side", "screen"},
+         "ui_read": {"ref", "window", "lang", "find", "screen"},
+         "record_start": {"window", "max_seconds", "fps", "save_to", "screen"}, "record_stop": {"screen"},
          "ui_click": {"ref", "x", "y", "button", "count", "modifiers", "screen"},
          "ui_drag": {"x1", "y1", "x2", "y2", "screen"}, "ui_scroll": {"ref", "x", "y", "down", "right", "screen"},
          "ui_key": {"keys", "screen"}, "ui_type": {"text", "screen"},
          "window_do": {"window", "action", "x", "y", "width", "height", "screen"}}
-READS = ("desktop_status", "ui_tree", "ui_find", "ui_screenshot")
+READS = ("desktop_status", "ui_tree", "ui_find", "ui_screenshot", "ui_read")
 NEEDED = {"app_open": {"argv": ["true"]}, "ui_find": {"role": "button"}, "ui_act": {"ref": "a1"},
           "ui_set_text": {"ref": "a1", "text": "x"}, "ui_click": {"x": 1, "y": 1},
           "ui_drag": {"x1": 1, "y1": 1, "x2": 9, "y2": 9}, "ui_scroll": {"x": 1, "y": 1, "down": 1},
@@ -88,7 +90,10 @@ def test_status_and_stop_without_a_session():
     ("app_open", {"argv": ["true"], "wait_s": 10**6}), ("ui_tree", {"max_nodes": 0}), ("ui_tree", {"depth": 3}),
     ("ui_tree", {"app": "x" * 2000}), ("ui_find", {}), ("ui_act", {}), ("ui_act", {"ref": "a1", "action": None}),
     ("ui_set_text", {"ref": "a1"}), ("ui_set_text", {"ref": "a1", "text": "x", "mode": "append"}),
-    ("ui_set_text", {"ref": "a1", "text": "\ud800"}), ("ui_set_text", {"ref": "a1", "text": "x" * 20001})])
+    ("ui_read", {"ref": "a1", "window": "w1"}), ("ui_read", {"lang": "../eng"}), ("ui_read", {"lang": ""}),
+    ("ui_read", {"lang": "eng -c x=y"}), ("ui_read", {"find": "  "}), ("record_start", {"fps": 0}),
+    ("record_start", {"max_seconds": 901}), ("record_start", {"max_seconds": 900, "fps": 11}),
+    ("record_start", {"save_to": "a\0b"}), ("ui_set_text", {"ref": "a1", "text": "\ud800"}), ("ui_set_text", {"ref": "a1", "text": "x" * 20001})])
 def test_bad_arguments_are_answers(tool, arguments):
     r = call(tool, **arguments)
     refused(r, "")

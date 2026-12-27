@@ -22,6 +22,14 @@ def setting(name, default, low, high):
     return value
 
 
+def program(name, default):
+    """The path of a program in LABHAND_DESKTOP_<name>, or the default."""
+    path = os.environ.get("LABHAND_DESKTOP_" + name, "").strip() or default
+    if not os.path.isabs(path):
+        raise BadSetting(f"LABHAND_DESKTOP_{name} must be a full path")
+    return path
+
+
 def _number(path):
     try:
         with open(path) as f:

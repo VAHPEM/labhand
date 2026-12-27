@@ -2,7 +2,7 @@
 
 Standard input is a pipe only the server holds: when it closes, for whatever reason, the session ends and nothing
 stays. One JSON object per line each way:
-  in   {"width", "height", "idle_s", "root"}                    first line
+  in   {"width", "height", "idle_s", "video_s", "root"}         first line
        {"n", "op": "spawn", "argv"} | {"n", "op": "proc", "pid"} | {"n", "op": "used"} | {"op": "stop"}
   out  {"event": "folder", "state"} before the folder is made: who outlives this process can then remove it
        {"event": "ready", "state"} | {"event": "ended", "reason", "left"} | {"n", ...} the answer to n
@@ -20,10 +20,11 @@ import sys
 import time
 
 try:
-    from . import guard, procs
+    from . import guard, procs, videos
 except ImportError:                        # run as a script
     import guard
     import procs
+    import videos
 
 START_S = 60
 TAIL = 4000                                # characters kept of what a program prints
@@ -69,7 +70,7 @@ class Watcher:
         self.buffer, self.commands = b"", []
         self.tails, self.exits, self.services = {}, {}, {}
         self.signalled, self.state, self.env, self.lock = None, None, None, None
-        self.used, self.idle_s = time.monotonic(), 0
+        self.used, self.idle_s, self.video_s = time.monotonic(), 0, 0
 
     # --- the loop
 
@@ -237,6 +238,7 @@ class Watcher:
             left = self.used + self.idle_s - time.monotonic()
             if left <= 0:
                 raise Stop(f"nobody used it for {self.idle_s / 60:g} minutes")
+            videos.tidy(videos.folder(self.state["base"]), self.video_s)
             self.pump(min(left, 0.5))
 
     def end(self):
@@ -259,7 +261,7 @@ class Watcher:
             while not self.commands:
                 self.pump(1)
             first = self.commands.pop(0)
-            self.idle_s = first["idle_s"]
+            self.idle_s, self.video_s = first["idle_s"], first["video_s"]
             self.make_folder(first["root"])
             self.start(first["width"], first["height"])
             say({"event": "ready", "state": self.state})

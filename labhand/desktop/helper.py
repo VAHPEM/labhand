@@ -307,7 +307,8 @@ class Helper:
 # What the server may ask for. All of it runs inside the session, behind the guard, and answers in the same form.
 OPS = {"tree": Helper.tree, "find": Helper.find, "windows": Helper.windows, "act": Helper.act,
        "set_text": Helper.set_text, **{name: gestures.request(name) for name in
-                                       ("click", "drag", "scroll", "key", "type", "window_do", "screenshot", "status")}}
+                                       ("click", "drag", "scroll", "key", "type", "window_do", "screenshot", "read",
+                                        "status")}}
 
 
 def say(message):

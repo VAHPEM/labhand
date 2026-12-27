@@ -92,3 +92,15 @@
   limit interrupts it. End the repeat at every character that can begin it, cut the text first, and time hostile texts.
 - **dconf keeps `dconf/user` in the runtime folder and in the configuration folder.** A test that uses one folder for both
   has its database called corrupt, while `gsettings set` ends with 0. Read back what was set.
+- **Tesseract takes one background for a whole page.** A dark button on a light window is a black block to it. Turn each
+  area of one colour into dark on white first (`labhand/desktop/paper.py`).
+- **Tesseract with `eng+vie` drops Vietnamese accents on short texts**, since the English model wins with a high confidence.
+  Read once more with `vie` alone and take its accents.
+- **A screen cast sends a picture only when something changes.** A recording of a still screen has no frames, and one that
+  ends still is too short: write the newest picture again by a clock of your own.
+- **Counting screen casts finds one that is no leak:** the pointer's session keeps its own from the first input on. Send an
+  input first, then compare with that number.
+- **GNOME shows a message at the start of a hidden session** ("Screen Lock disabled"), which lies over windows for some
+  seconds: a picture taken then does not show what is below it.
+- **The method copy of a GStreamer buffer in Python gives the same buffer once more.** A new time set on it also changes the ones that
+  still wait in a queue, and an encoder that falls behind then loses frames. Use `copy_region`; test with a slow encoder.

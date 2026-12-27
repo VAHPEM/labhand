@@ -34,7 +34,9 @@ except ImportError as _e1:
         raise SystemExit("labhand-desktop needs the MCP SDK (mcp >= 1.7): pip install \"labhand[mcp]\"\n"
                          f"(mcp 1.x: {_e1}; mcp 2.x: {_e2})")
 
-from .session import Session, result
+from .answers import result
+from .recording import CALL
+from .session import Session
 
 CHANNEL, CONSEQUENTIAL = "io.mast/channel", "io.mast/consequential"
 LEAVE_S = 3
@@ -98,7 +100,13 @@ def _tool(title, *, reads=False, repeatable=False, consequential=False, open_wor
 
         @functools.wraps(fn)
         async def run(*args, **kw):
-            return _content(await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw), abandon_on_cancel=True))
+            CALL.set(call := threading.Event())        # the thread gets a copy of the context
+            try:
+                return _content(await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw),
+                                                               abandon_on_cancel=True))
+            except anyio.get_cancelled_exc_class():
+                threading.Thread(target=session.cancelled, args=(call,), daemon=True).start()
+                raise
         run.__annotations__ = {**fn.__annotations__, "return": object}
         mcp.tool(annotations=notes, **more)(run)
         return fn
@@ -165,6 +173,14 @@ def ui_screenshot(ref: str = "", window: str = "", max_side: int = 1280, screen:
     return session.screenshot(ref, window, max_side, screen=screen)
 
 
+@_tool("Read text from the picture", reads=True)
+def ui_read(ref: str = "", window: str = "", lang: str = "eng+vie", find: str = "", screen: str = "hidden"):
+    """Read text from the picture (OCR) of the screen, a window or a node: for a canvas, an image, a game or a web view
+    of which ui_tree says nothing. Returns `lines`: text, x, y (the point for ui_click), box, confidence. find: only
+    matches, best first."""
+    return session.read(ref, window, lang, find, screen=screen)
+
+
 @_tool("Click", consequential=True, open_world=True)
 def ui_click(ref: str = "", x: int = -1, y: int = -1, button: str = "left", count: int = 1, modifiers: str = "",
              screen: str = "hidden"):
@@ -204,6 +220,21 @@ def window_do(window: str, action: str, x: int = -1, y: int = -1, width: int = -
     """Do something to a window (id from desktop_status): focus, move (x, y), resize (width, height), maximize,
     unmaximize, minimize or close. The place and size are read back."""
     return session.window_do(window, action, x, y, width, height, screen=screen)
+
+
+@_tool("Record the hidden screen", consequential=True)
+def record_start(window: str = "", max_seconds: int = 120, fps: int = 10, save_to: str = "", screen: str = "hidden"):
+    """Start a video (WebM, no sound) of the screen or of one window (id from desktop_status) and return at once; then
+    work on and call record_stop. One at a time. The file is deleted with the session unless save_to gives a full path
+    for it: a new .webm file, nothing is overwritten."""
+    return session.record_start(window, max_seconds, fps, save_to, screen=screen)
+
+
+@_tool("End the recording", consequential=True, repeatable=True)
+def record_stop(screen: str = "hidden"):
+    """End the recording, or fetch one that ended by itself (time or size limit, window closed). Returns `file`, seconds,
+    frames, bytes, and what `ended` it."""
+    return session.record_stop(screen=screen)
 
 
 def _leave():
