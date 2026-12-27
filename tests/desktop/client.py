@@ -71,12 +71,12 @@ def marked(base):
 class Server:
     """One labhand-desktop server as a client starts it; `root` is the tree whose code runs."""
 
-    def __init__(self, runtime, root=ROOT, **env):
+    def __init__(self, runtime, *options, root=ROOT, **env):
         self.runtime = pathlib.Path(runtime)
         self.folder = self.runtime / "labhand-desktop"
         environ = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "PYTHONDONTWRITEBYTECODE": "1",
                    "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **DECOYS, "XDG_RUNTIME_DIR": str(runtime), **env}
-        self.p = subprocess.Popen([sys.executable, "-m", "labhand.desktop"], cwd=root, env=environ,
+        self.p = subprocess.Popen([sys.executable, "-m", "labhand.desktop", *options], cwd=root, env=environ,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.n, self.buffer = 0, b""
         self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},

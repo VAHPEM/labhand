@@ -24,7 +24,7 @@ def misled(runtime, tmp_path_factory):
     shutil.copytree(ROOT / "labhand", folder / "labhand", ignore=shutil.ignore_patterns("__pycache__", "macos"))
     with open(folder / "labhand/desktop/proof.py", "a", encoding="utf-8") as f:
         f.write(STUB.format(str(folder / "point.json")))
-    with Server(runtime, folder, PYTHONPATH=str(folder)) as s:
+    with Server(runtime, root=folder, PYTHONPATH=str(folder)) as s:
         assert s.call("desktop_start")["status"] == "confirmed"
         yield s, folder
 

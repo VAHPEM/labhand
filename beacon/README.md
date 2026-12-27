@@ -792,9 +792,9 @@ the rest of `WORKER.md`.
 - Keep tool output small: `-q`, `| tail -n 20`; write big output to a file and read only the part you need.
 - Do not paste long outputs, diffs or files back into messages or evidence; summarise and point to the path.
 - Subagents start cold and cost a full context each: only for wide read-only fan-out, never for small lookups.
-- When the context is past about one third of the window, finish the current step, record evidence in the ledger
-  and end the session at a checkpoint: beacon resumes in a fresh session from the ledger (under the watchdog it
-  also rotates the session itself at `max_session_context_tokens`, see "Context rotation" above).
+- When the context is past about 150,000 tokens (Haiku: 90,000), finish the current step, record evidence in
+  the ledger and end the session at a checkpoint: beacon resumes in a fresh session from the ledger (under the
+  watchdog it also rotates the session itself at `max_session_context_tokens`, see "Context rotation" above).
 
 ### The rules, full wording
 

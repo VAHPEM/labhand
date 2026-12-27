@@ -159,15 +159,19 @@ modules call them as `_wc.<name>`, so a test patches `labhand._windows_common.<n
 `tests/test_windows_split.py`), `linux.py`, `linux_ui.py` (GUI as text through AT-SPI), `jobs.py`, `utm.py` (VM power, disposable sessions; `_libvirt.py` = its `virsh` backend), `images.py`, `output.py` (per-call spill files),
 `safety.py`, `_result.py` (`VMResult`, `set_matcher`), `config.py`, `mcp_server.py`.
 
-`labhand/desktop/`: the separate MCP server `labhand-desktop` (`docs/DESKTOP.md`), which imports none of the modules above.
-`server.py` (the tools), `session.py` (starts, asks and ends a session; every failure becomes an answer), `lines.py` (a
-child process spoken to in JSON lines, with time limits), `limits.py` (settings, free memory and processes), `watcher.py`
-(owns the session and outlives the server), `helper.py` (inside the session, system Python: trees, refs, actions, texts),
-`gestures.py` (pointer, keys and text as requests, and what changed after them), `windows.py` (placing windows, choosing
-what a picture shows), `place.py` (where a node is on the screen and what covers it), `proof.py` and `boxes.py` (its true place by what lights up), `engine.py` (the virtual pointer,
-keyboard and clipboard over Mutter), `keys.py` (names of keys), `picture.py` (screen casts to PNG), `extension.js` (the
-shell's side: places of windows), `atspi.py` (AT-SPI over D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes,
-removes folders).
+`labhand/desktop/`: the separate MCP server `labhand-desktop` (`docs/DESKTOP.md`), which imports none of the modules
+above. `server.py` (the tools), `session.py` (starts, asks and ends a session; every failure becomes an answer),
+`lines.py` (a child process spoken to in JSON lines, with time limits), `limits.py` (settings, free memory and
+processes), `watcher.py` (owns the session and outlives the server), `helper.py` (inside the session, system Python:
+trees, refs, actions, texts), `gestures.py` (pointer, keys and text as requests, and what changed after them),
+`windows.py` (placing windows, choosing what a picture shows), `place.py` (where a node is on the screen and what covers
+it), `proof.py` and `boxes.py` (its true place by what lights up), `press.py` (asks the program what was pressed before
+the button is let go), `engine.py` (the virtual pointer, keyboard and clipboard over Mutter), `keys.py` (names of keys),
+`picture.py` (screen casts to PNG), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
+D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders).
+With `--system` also `system.py` (the tools for the user's own machine), over `system_services.py` (units, journal),
+`system_processes.py`, `system_sound.py` (sound, notifications), `system_settings.py`, `system_guard.py` (what is never
+stopped), `system_mask.py` (hides secrets) and `system_run.py` (programs with a time limit).
 
 `skills/`: the agent skills, one `skills/<name>/SKILL.md` each — the **single source**,
 hand-edited markdown (`binary-analysis`: the analysis discipline R1-R10 and technique

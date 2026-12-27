@@ -45,7 +45,7 @@ LEDGER_KEYWORDS = {                    # beacon/WORKER.md
 ALONE_KEYWORDS = {                     # beacon/WORKER_ALONE.md
     "full text": ("Worker rules in full",),
     "tokens": ("line range", "rg -n", "-q", "tail -n 20", "Never paste long output", "summarise + path",
-               "1/3 of the context window", "checkpoint", "continues fresh from the ledger"),
+               "150,000 tokens", "checkpoint", "continues fresh from the ledger"),
     "tests": ("only related tests", "never the full suite", "once before merging"),
     "subagents": ("read-only fan-out", "return findings", "record them"),
 }
@@ -89,7 +89,7 @@ def test_worker_rules_long_form_and_rotation_documented_in_readme():
     readme = _flat(_read("beacon", "README.md"))
     for phrase in ("Worker rules in full", "Token rules", "max_session_context_tokens", "context_rotate",
                    "1.5x the threshold", "no `--resume`", '"event": "rotate"', "--max-sessions",
-                   "Subagents start cold", "one third of the window"):
+                   "Subagents start cold", "150,000 tokens (Haiku: 90,000)"):
         assert phrase in readme, phrase
     # the full wording of the long rules moved there (sentences the short block abbreviates)
     for phrase in ("The human is not asked", "Assumptions get audited", "If the checklist gave a verifier it runs "
