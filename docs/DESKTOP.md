@@ -31,6 +31,8 @@ Tested on Ubuntu 26.04 with GNOME Shell 50 on Wayland, x86-64. Every other syste
 | `ui_key` | `keys, screen="hidden"` | `Ctrl+S`, `Return`, or several in order: `Tab Tab space` |
 | `ui_type` | `text, screen="hidden"` | put any text into what has the focus |
 | `window_do` | `window, action, x=-1, y=-1, width=-1, height=-1, screen="hidden"` | `focus`, `move`, `resize`, `maximize`, `unmaximize`, `minimize`, `close` |
+| `workflow_save` | `path, title, params={}, overwrite=False` | write the steps that worked into a file |
+| `workflow_run` | `path, params={}, from_step=1, dry_run=False` | check such a file and do its steps with other values |
 
 A line of the tree: `a7 text box "Name" = "Ann" [focused]`, that is ref, role, name, value and states. Nodes without a
 name or a use are left out. Nodes out of view are left out too and counted in `off_view`; `ui_find` finds them. A cut
@@ -118,8 +120,8 @@ keyboard layout lacks would get lost.
 helper or the server dies, the shell removes the virtual devices and lets go of what they held.
 
 **Size.** A picture of the test window: whole screen 1280x800 about 38 KB, a window of 520x560 18 KB, a node 3 KB; 0.1
-to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 15 tools is
-about 9,700 characters of JSON; the first eight take 5,000 of them.
+to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 17 tools is
+about 10,100 characters of compact JSON; the two for workflows take 1,400 of them.
 
 ## Answers
 
@@ -142,6 +144,65 @@ the answer is `stale ref`. `screen="real"` is refused: the real screen is not bu
 
 Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`,
 and `app_open` and everything that acts in a window carry `io.mast/consequential: true`.
+
+## Workflows
+
+Do a job once with the tools, save it, and later replay it with one call and other values. Example:
+
+```text
+desktop_start(); app_open(["/usr/bin/python3", "/data/customers.py"])
+ui_set_text(<Customer>, "Ann Lee"); ui_act(<Save>)
+workflow_save("/data/add.json", "Add a customer", {"customer": "Ann Lee"})
+workflow_run("/data/add.json", {"customer": "Nguyễn Đặng"})        # any later session, also a new one
+```
+
+```json
+{"labhand_workflow": 1, "title": "Add a customer", "screen": [1280, 800], "params": {"customer": "Ann Lee"},
+ "steps": [
+  {"tool": "desktop_start"},
+  {"tool": "app_open", "args": {"argv": ["/usr/bin/python3", "/data/customers.py"]}},
+  {"tool": "ui_set_text", "node": {"app": "python3", "window": "Customers", "role": "text box", "name": "Customer"},
+   "args": {"text": "{{customer}}"}},
+  {"tool": "ui_act", "node": {"app": "python3", "window": "Customers", "role": "button", "name": "Save"},
+   "expect": "unverified"},
+  {"tool": "check_text", "window": {"app": "python3", "window": "Customers"}, "args": {"text": "saved {{customer}}"}}]}
+```
+
+The last step was written by hand. Two steps only look and are never saved by themselves: `wait_for` (with `node`) and
+`check_text` (`args.text`; with a `node`, a `window` or neither). They make a replay of plain buttons worth believing.
+
+**What is saved:** `desktop_start` and what acted with `ok: true` since then, at most 200 steps; not what only read, and
+not the steps of a replay. Steps that were detours are in it too: delete them from the file. A value of `params` becomes
+`{{name}}` wherever it stands as a whole word, and stays in the file as the usual value. `{{open}}` is a `{`, `{{home}}`
+and `{{session}}` are the user's and the session's folder of the moment. Every new session begins a new list, also one
+that a replay started. Where a replay ran between the steps, or before or after them, `reason` says so, as its steps are
+missing in the file; with no step by hand nothing is saved. What was withheld as a secret stays so in later sessions.
+
+**A node** is named by program, window title, role and name. Where several are alike, `beside` holds the names next to
+it (the row of a list, at most 30); if those are alike too, `place` and `of` count them. When only one is left, it must
+still have exactly these names beside it: the row that is left can be another one. **A point** counts from the corner of
+its window, which must have the same `size` and lie on top there. **Keys and typed text** need the `focus` they had.
+
+**A replay** first checks the whole file, also with the tools' own checks of arguments; any fault refuses it with
+nothing done. What only the machine can tell, such as whether a service exists, comes out when a system step is reached.
+Then each step waits for its node (`wait_s`, by default 10, at most 60) and calls the tool. It ends at the first step
+that is refused, or `unverified` without `"expect": "unverified"`, or whose node is missing or there more often than
+saved, with `stopped_at`, `reason` and up to 40 lines of the `tree` there. Put the window right and go on with
+`from_step`. A replay may take 600 s; `desktop_stop`, or giving up the call, ends it before the next step. Time goes
+into the tools: a click by ref takes seconds, `ui_act`, `ui_set_text` and keys do not.
+
+**Secrets.** Text of a password field is not saved: its parameter has no value (`without_value`), and a run without one
+is refused. The same holds where it cannot be told: text pasted into a program that does not show it back, keys typed
+into an empty field, after a key that may have moved the focus (`Tab a b`), or into something that shows no text, such
+as a terminal, except for one key alone with a seen effect. It also holds for a field whose name says password, token or
+the like, and for what looks like a key or a password in a command line. A password typed
+key by key is known in the other steps too, also with a `BackSpace` in between, but not after other keys that edit
+inside it (`Left`, `Home`, `Delete`). This is a help, not a guarantee: read a file before you share it. Window titles
+and names are in it.
+
+The file is data from outside: at most 500,000 bytes, a plain file (no link) with a full path that ends in `.json`. It
+can do what the caller can do by hand and no more; but a rule of the client for single tools does not see the steps
+inside `workflow_run`. System steps need a server with `--system`.
 
 ## System tools
 
@@ -244,12 +305,18 @@ Environment variables of the server:
 - The extension is written for GNOME Shell 50; on another version the session may not start.
 - `ui_find` returns at most 50 nodes, one call reads at most 4000, and a text may have 20,000 characters.
 - X11 programs do not run: the session has no Xwayland.
+- A replay that finds only one of several like nodes left goes by the names beside it. In a list whose rows are built
+  differently, a smaller part of another row that holds exactly the saved names would be taken for the right one.
 
 ## Tests
 
 `tests/desktop/`; the system tools: `test_system*.py`, whose refusals run against stand-ins, never the real session.
 Those that start a real session skip, with the reason, where GNOME or `gi` is missing.
 
+`test_workflow_file.py` and `test_workflow_sessions.py` need no GNOME. `test_workflow_live.py` replays a job in fresh
+sessions, each case once, with `LABHAND_WORKFLOW_ROUNDS=<n>` n times.
+
+`test_stall.py` stops the program in the middle of a click, on a server that records no steps;
 `test_press.py` makes the pictures wrong on purpose: the click must be taken back.
 `test_padding.py` clicks by ref in many layouts. By default it runs a fixed sample, 5 of its 80 parts; with
 `LABHAND_TEST_WHOLE_GRID=1` it runs all of them, which takes over half an hour. Do that after a change to `place.py`,

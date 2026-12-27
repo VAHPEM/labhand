@@ -106,16 +106,32 @@ def _trial(schema, key, value):
         return good("gsettings", "get", schema, key, env=env).rstrip("\n")
 
 
-@answered
-def settings(action, schema, key, value):
+def check_settings(action, schema, key, value):
+    """Refuse what the arguments alone show to be wrong, also a key that REFUSED names."""
     one_of("action", action, ("get", "list", "set"))
     word("schema", schema)
     if not re.fullmatch(r"[A-Za-z0-9._-]+(:/([A-Za-z0-9._:@-]+/)+)?", schema):
         raise No("schema must be a schema's name, with :/its/path/ behind it only for one without a fixed path")
     if action == "list":
-        return _list(schema)
+        return
     if not re.fullmatch(r"[A-Za-z0-9-]+", word("key", key)):
         raise No("key must be the name of a key")
+    if action == "get":
+        return
+    if not value or len(value) > VALUE_MAX or any(
+            c < " " or "\x7f" <= c <= "\x9f" or "\ud800" <= c <= "\udfff" for c in value):
+        raise No(f"value must be 1 to {VALUE_MAX} characters without control characters; write a new line as \\n, "
+                 "an empty text as ''")
+    name, _, path = schema.partition(":")
+    if why := why_not_set(name, path, key):
+        raise No(f"refused: {why}")
+
+
+@answered
+def settings(action, schema, key, value):
+    check_settings(action, schema, key, value)
+    if action == "list":
+        return _list(schema)
     if action == "get":
         said = _get(schema, key)
         return result(schema=schema, key=key, value=shown(said, 2500),
@@ -124,11 +140,7 @@ def settings(action, schema, key, value):
 
 
 def _set(schema, key, value):
-    if not value or len(value) > VALUE_MAX or any(
-            c < " " or "\x7f" <= c <= "\x9f" or "\ud800" <= c <= "\udfff" for c in value):
-        raise No(f"value must be 1 to {VALUE_MAX} characters without control characters; write a new line as \\n, "
-                 "an empty text as ''")
-    name, _, path = schema.partition(":")
+    name, _, path = schema.partition(":")  # again, now with the path that the schema has by itself
     if why := why_not_set(name, path or _paths().get(name, ""), key):
         raise No(f"refused: {why}")
     old = _get(schema, key)

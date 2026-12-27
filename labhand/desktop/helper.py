@@ -11,6 +11,7 @@ import unicodedata
 
 import gestures
 import guard
+import naming
 import procs
 from atspi import A, PLAIN, PROPS, SECRET, Bus, Fail, Node, _read, apps, chosen, connect, states_of, walk
 
@@ -134,25 +135,24 @@ class Helper:
             flags.append("disabled")
         return out + (f" [{', '.join(flags)}]" if flags else "")
 
+    def shown(self, n, depth, above):
+        """(depth, None, node) of every node below this one that a reader needs."""
+        for c in n.children:
+            if c.visible:
+                if keep := self.useful(c, above):
+                    yield depth, None, c
+                yield from self.shown(c, depth + keep, c if keep else above)
+
     def tree(self, q, end):
         roots, off, complete = self.trees(q["app"], end)
         lines, total = [], 0
-
-        def show(n, depth, above):
-            nonlocal total
-            for c in n.children:
-                if not c.visible:
-                    continue
-                if keep := self.useful(c, above):
-                    total += 1
-                    if total <= q["max_nodes"]:
-                        lines.append(self.line(c, depth))
-                show(c, depth + keep, c if keep else above)
-
         for app in roots:
             if app.children:
                 lines.append(f"program {quote(app.name)} pid {app.pid}")
-                show(app, 1, None)
+                for depth, _, c in self.shown(app, 1, None):
+                    total += 1
+                    if total <= q["max_nodes"]:
+                        lines.append(self.line(c, depth))
         out = {"tree": "\n".join(lines), "nodes": min(total, q["max_nodes"]), "off_view": off}
         if total > q["max_nodes"]:
             out["missing"] = total - q["max_nodes"]
@@ -278,10 +278,10 @@ class Helper:
         out = {"role": n.role, "name": n.name, "length": len(got)}
         if n.role == SECRET or got and wanted and not got.strip(MASKS) and wanted.strip(MASKS):
             if nfc(got) == nfc(wanted):
-                return out
+                return {**out, "secret": True}
             same = len(got) == len(wanted)
-            return {**out, "ok": same, "status": "unverified", "reason": "a password field does not show its text; "
-                    f"its length is {'right' if same else 'wrong'}"}
+            return {**out, "secret": True, "ok": same, "status": "unverified", "reason": "a password field does "
+                    f"not show its text; its length is {'right' if same else 'wrong'}"}
         out["text"] = got[:TEXT_SHOWN]
         if nfc(got) == nfc(wanted):
             return out
@@ -307,7 +307,8 @@ class Helper:
 # What the server may ask for. All of it runs inside the session, behind the guard, and answers in the same form.
 OPS = {"tree": Helper.tree, "find": Helper.find, "windows": Helper.windows, "act": Helper.act,
        "set_text": Helper.set_text, **{name: gestures.request(name) for name in
-                                       ("click", "drag", "scroll", "key", "type", "window_do", "screenshot", "status")}}
+                                       ("click", "drag", "scroll", "key", "type", "window_do", "screenshot", "status",
+                                        *naming.REQUESTS)}}
 
 
 def say(message):

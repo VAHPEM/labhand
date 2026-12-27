@@ -4,9 +4,13 @@ They act on the user's own session and machine, as the user, never as administra
 system_guard.py knows what is never stopped, system_mask.py hides secrets in what is read.
 """
 from .system_processes import processes
-from .system_services import journal, services
-from .system_settings import settings
-from .system_sound import audio, notify
+from .system_services import check_services, journal, services
+from .system_settings import check_settings, settings
+from .system_sound import audio, check_audio, check_notify, notify
+
+# what a tool refuses by its arguments alone, before it looks at the machine: also for the check of a workflow file
+CHECKS = {"sys_notify": check_notify, "sys_audio": check_audio, "sys_services": check_services,
+          "sys_settings": check_settings}
 
 
 def register(tool):

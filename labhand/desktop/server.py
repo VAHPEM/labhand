@@ -34,12 +34,13 @@ except ImportError as _e1:
         raise SystemExit("labhand-desktop needs the MCP SDK (mcp >= 1.7): pip install \"labhand[mcp]\"\n"
                          f"(mcp 1.x: {_e1}; mcp 2.x: {_e2})")
 
+from . import workflow, workflow_run as replaying
 from .session import Session, result
 
 CHANNEL, CONSEQUENTIAL = "io.mast/channel", "io.mast/consequential"
 LEAVE_S = 3
 _TAKES = inspect.signature(_Server.tool).parameters
-_META, _ARGUMENTS = {}, {}
+_META, _ARGUMENTS, _FUNCTIONS = {}, {}, {}
 _MIME = "mimeType" if "mimeType" in ImageContent.model_fields else "mime_type"
 
 
@@ -84,6 +85,8 @@ class _DesktopServer(_Server):
 
 mcp = _DesktopServer("labhand-desktop")
 session = Session()
+recorder = workflow.Recorder(lambda: session)
+replays = replaying.Replays(lambda: session, _FUNCTIONS, recorder)
 
 
 def _tool(title, *, reads=False, repeatable=False, consequential=False, open_world=False):
@@ -92,13 +95,22 @@ def _tool(title, *, reads=False, repeatable=False, consequential=False, open_wor
     def deco(fn):
         meta = {CHANNEL: "untrusted", CONSEQUENTIAL: consequential}
         _META[fn.__name__], _ARGUMENTS[fn.__name__] = meta, set(inspect.signature(fn).parameters)
+        _FUNCTIONS[fn.__name__] = fn
         more = {k: v for k, v in (("meta", meta), ("structured_output", False)) if k in _TAKES}
         notes = ToolAnnotations(title=title, readOnlyHint=reads, destructiveHint=not reads,
                                 idempotentHint=reads or repeatable, openWorldHint=open_world)
 
         @functools.wraps(fn)
-        async def run(*args, **kw):
-            return _content(await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw), abandon_on_cancel=True))
+        async def run(**kw):
+            if fn is desktop_stop:
+                replays.halt("desktop_stop was called")
+            work = functools.partial(recorder.call, fn.__name__, fn, kw)
+            try:
+                return _content(await anyio.to_thread.run_sync(work, abandon_on_cancel=True))
+            except anyio.get_cancelled_exc_class():
+                if fn is workflow_run:
+                    replays.halt("the caller gave it up")
+                raise
         run.__annotations__ = {**fn.__annotations__, "return": object}
         mcp.tool(annotations=notes, **more)(run)
         return fn
@@ -204,6 +216,20 @@ def window_do(window: str, action: str, x: int = -1, y: int = -1, width: int = -
     """Do something to a window (id from desktop_status): focus, move (x, y), resize (width, height), maximize,
     unmaximize, minimize or close. The place and size are read back."""
     return session.window_do(window, action, x, y, width, height, screen=screen)
+
+
+@_tool("Save the steps as a workflow", consequential=True)
+def workflow_save(path: str, title: str, params: dict[str, str] = {}, overwrite: bool = False):
+    """Write the steps of this session that worked into a new .json file, for workflow_run. params: name -> a value used
+    in the steps, which can then be another one. Text of password fields is left out: `without_value`."""
+    return recorder.save(path, title, params, overwrite)
+
+
+@_tool("Replay a workflow", consequential=True, open_world=True)
+def workflow_run(path: str, params: dict[str, str] = {}, from_step: int = 1, dry_run: bool = False):
+    """Check a workflow file, then do its steps with these values. It stops at the first step that does not go as
+    saved: `stopped_at`, the reason and the `tree` there. dry_run only checks and lists the steps."""
+    return replays.run(path, params, from_step, dry_run)
 
 
 def _leave():

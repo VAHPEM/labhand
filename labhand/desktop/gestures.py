@@ -10,6 +10,7 @@ import engine
 import guard
 import keys
 from atspi import A, SECRET, Fail, Node, _read, apps
+from naming import Names
 from place import NotThere, Places, Screen, fits
 from windows import SETTLE_S, Refuse, Windows, listed
 
@@ -19,7 +20,7 @@ LOOKED = "looked at: the node there, the windows; read the window or take a pict
 WATCHED = 40
 
 
-class Gestures(Windows):
+class Gestures(Windows, Names):
     def __init__(self, helper):
         self.helper, self.bus, self.state = helper, helper.bus, helper.state
         self.screen = Screen(helper.session, self.state["width"], self.state["height"])

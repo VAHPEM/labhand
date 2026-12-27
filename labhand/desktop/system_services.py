@@ -85,15 +85,22 @@ def _list(part, scope):
                   reason=f"{missing} more; give a part of the name as unit" if missing else "")
 
 
-@answered
-def services(action, unit, scope):
+def check_services(action, unit, scope):
+    """Refuse what the arguments alone show to be wrong; the full name of the unit, for list the part of a name."""
     one_of("action", action, ("list", "status", "start", "stop", "restart"))
     one_of("scope", scope, ("user", "system"))
     if action == "list":
-        return _list(word("unit", unit, empty=True), scope)
+        return word("unit", unit, empty=True)
     if scope == "system" and action != "status":
         raise No("system units are read only: changing them needs an administrator")
-    name = _unit_name(unit)
+    return _unit_name(unit)
+
+
+@answered
+def services(action, unit, scope):
+    name = check_services(action, unit, scope)
+    if action == "list":
+        return _list(name, scope)
     before = _one(name, scope)
     if action == "status":
         return result(**_facts(before, _texts(before["Id"], scope)))

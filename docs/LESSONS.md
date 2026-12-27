@@ -92,3 +92,9 @@
   limit interrupts it. End the repeat at every character that can begin it, cut the text first, and time hostile texts.
 - **dconf keeps `dconf/user` in the runtime folder and in the configuration folder.** A test that uses one folder for both
   has its database called corrupt, while `gsettings set` ends with 0. Read back what was set.
+- **GTK4 does not tell an empty password field from any other field**; only the dots that stand in it afterwards do. Who
+  records input must decide after the call, and leave out what it could not see (keys that also closed the window).
+- **The same focus before and after a call does not say that the keys went there**: `Tab`, a password, `Return` can end
+  where it began, and a terminal without echo looks like a list. Look at what the keys can do, not only at both ends.
+- **A name that is somewhere in the window does not tell the row.** With one row left, "Ann" in a line "Last viewed"
+  made the step for Ann's row act on Bob's. Compare the names of the row itself.

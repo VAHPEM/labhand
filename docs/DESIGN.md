@@ -168,7 +168,9 @@ trees, refs, actions, texts), `gestures.py` (pointer, keys and text as requests,
 it), `proof.py` and `boxes.py` (its true place by what lights up), `press.py` (asks the program what was pressed before
 the button is let go), `engine.py` (the virtual pointer, keyboard and clipboard over Mutter), `keys.py` (names of keys),
 `picture.py` (screen casts to PNG), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
-D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders).
+D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders),
+`workflow.py` (keeps the session's steps and saves them), `workflow_file.py` (the file: its form, limits and checks),
+`workflow_run.py` (the replay), `naming.py` (inside the session: names a node, window or point and finds it again).
 With `--system` also `system.py` (the tools for the user's own machine), over `system_services.py` (units, journal),
 `system_processes.py`, `system_sound.py` (sound, notifications), `system_settings.py`, `system_guard.py` (what is never
 stopped), `system_mask.py` (hides secrets) and `system_run.py` (programs with a time limit).
