@@ -35,13 +35,17 @@ def target(ref, x, y):
         whole("y", y, 0, 10000)
 
 
-def answered(method):
+def answered(method, name=""):
     """One call at a time, on the hidden screen only, and whatever goes wrong is an answer."""
     @functools.wraps(method)
     def call(self, *args, screen="hidden", **kw):
+        if screen == "real" and self.real:
+            return getattr(self.real, name or method.__name__)(*args, **kw)
         if screen != "hidden":
-            return result(False, "refused", "refused: the real screen is not built yet" if screen == "real"
-                          else "screen must be 'hidden' or 'real'")
+            return result(False, "refused", "refused: this server was started without the option --real"
+                          if screen == "real" else "screen must be 'hidden' or 'real'")
+        if self.only_real:
+            return result(False, "refused", "this server has only the real screen: give screen='real'")
         if not self.lock.acquire(timeout=BUSY_S):
             return result(False, "refused", "another call is still running")
         try:
@@ -66,6 +70,7 @@ class Session:
         self.remains = None                # the state of an ended session of which something could not be removed
         self.over = "no hidden session is running: call desktop_start"
         self.recording = self.recorded = None      # the recording that runs or was not asked for, the last result
+        self.real, self.only_real = None, False        # the user's own session (real.py), when it was asked for
         self.helpers = 0                   # refs of an earlier helper or session never name a node of a later one
 
     # --- the processes
@@ -381,5 +386,5 @@ class Session:
 
     # --- recording
 
-    record_start, record_stop = answered(recording.start), answered(recording.stop)
+    record_start, record_stop = answered(recording.start, "record_start"), answered(recording.stop, "record_stop")
     cancelled = recording.cancelled

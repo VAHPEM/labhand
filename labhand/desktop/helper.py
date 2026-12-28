@@ -12,7 +12,7 @@ import unicodedata
 import gestures
 import guard
 import procs
-from atspi import A, PLAIN, PROPS, SECRET, Bus, Fail, Node, _read, apps, chosen, connect, states_of, walk
+from atspi import A, PLAIN, PROPS, SECRET, Bus, Fail, Node, _read, actions_of, apps, chosen, connect, role_of, walk
 
 MASKS = "\u2022\u25cf*"                     # what a password field shows; GTK4 does not name its role
 TEXT_SHOWN = 200
@@ -63,6 +63,10 @@ class Helper:
                                         10000, None).unpack()[0]
         self.bus = Bus(connect(guard.check_address(state, address)))
 
+    def check(self):
+        """Before a picture: it is still the hidden session's environment."""
+        guard.check(self.state, os.environ)
+
     # --- refs
 
     def ref(self, node):
@@ -86,7 +90,7 @@ class Helper:
         if not old:
             raise No(f"stale ref: {ref!r} is not known in this session; read the window again")
         try:
-            role = self.bus.one(end, old.key, A + "Accessible", "GetRoleName", None)
+            role = role_of(self.bus, old.key, end)
         except Fail as e:
             if e.kind == "slow":
                 raise No("the program did not answer in time") from None
@@ -206,7 +210,9 @@ class Helper:
         n = self.node(q["ref"], end)
         if "Action" not in n.interfaces:
             raise No(f"this {n.role} offers no action; something inside it may, else it needs a pointer")
-        names = [a[0] for a in self.bus.one(end, n.key, A + "Action", "GetActions", None)]
+        names = actions_of(self.bus, [n], end)[0]
+        if isinstance(names, Fail):
+            raise names
         if not names:
             raise No(f"this {n.role} offers no action; something inside it may, else it needs a pointer")
         want = q["action"].casefold()

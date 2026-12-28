@@ -157,21 +157,22 @@ def test_a_picture_leaves_no_cast_no_node_and_no_file(server, tmp_path):
 LED_ASTRAY = """
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
-import gestures, picture
+import gestures, guard, helper, picture
 made = []
 picture.take = picture.screen = lambda *a: made.append("picture") or {}
 class Screen:
     size = 1280, 800
     def windows(self, end): return []
-class H: pass
+h = helper.Helper.__new__(helper.Helper)
 g = gestures.Gestures.__new__(gestures.Gestures)
-g.state, g.screen, g.helper = json.loads(sys.argv[2]), Screen(), H()
+h.state = g.state = json.loads(sys.argv[2])
+g.screen, g.helper = Screen(), h
 for ask in (lambda: g.screenshot({"ref": "", "window": "", "max_side": 100}, 9e9), lambda: g.shot(9e9)):
     os.environ.update(json.loads(sys.argv[3]))
     try:
         ask()
         print(json.dumps({"refused": "", "made": made}))
-    except gestures.guard.Refused as e:
+    except guard.Refused as e:
         print(json.dumps({"refused": str(e), "made": made}))
 """
 

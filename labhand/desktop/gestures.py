@@ -3,14 +3,13 @@ ui_type. Each says what was looked at afterwards. Those about windows and pictur
 """
 import contextlib
 import json
-import os
 import time
 
 import engine
-import guard
 import keys
 from atspi import A, SECRET, Fail, Node, _read, apps
 from place import NotThere, Places, Screen, fits
+from press import Back
 from windows import SETTLE_S, Refuse, Windows, listed
 
 LOOK_S = 0.4                               # how long an effect is waited for; a tooltip opens later than that
@@ -206,7 +205,7 @@ class Gestures(Windows):
     def shot(self, end):
         """A picture of the screen, to be compared with another one."""
         import picture
-        guard.check(self.state, os.environ)
+        self.helper.check()
         return picture.screen(self.helper.session.con, end)
 
     def _prove(self, place, end, clicks=True):
@@ -274,7 +273,7 @@ class Gestures(Windows):
         try:
             with self.engine.holding(keys.modifiers(q["modifiers"])):
                 self.engine.click(x, y, q["button"], q["count"], press and press.check)
-        except Refuse as back:             # the click was taken back, so the window goes back too
+        except Back as back:               # the click was taken back, so the window goes back too
             out = self._undone(back, around, end)
             self.raised = raised
             raise out from None

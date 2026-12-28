@@ -18,6 +18,10 @@ for _k, _v in {"KALI_HOST": "kali.invalid", "KALI_USER": "test",
                "WIN_HOST": "windows.invalid", "WIN_USER": "test"}.items():
     os.environ[_k] = _v
 
+# No test, and nothing that a test starts, reaches the desktop session of the user who is logged in here. The variable can
+# only close that way (labhand/desktop/real_target.py); tests/desktop/test_real_blocked.py sees it refuse.
+os.environ["LABHAND_REAL_BLOCKED"] = "1"
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

@@ -1,9 +1,7 @@
 """What the helper does with windows and pictures: the requests behind window_do, ui_screenshot, ui_read and
 desktop_status."""
-import os
 import time
 
-import guard
 import reading
 from place import NotThere
 
@@ -106,7 +104,7 @@ class Windows:
         crop = [x, y, min(crop[0] + crop[2], self.screen.size[0]) - x, min(crop[1] + crop[3], self.screen.size[1]) - y]
         if crop[2] < 1 or crop[3] < 1:
             raise Refuse("nothing of it is on the screen")
-        guard.check(self.state, os.environ)            # GStreamer finds PipeWire by the environment
+        self.helper.check()            # GStreamer finds PipeWire by the environment
         return crop, window, cast, {**({"window": name} if name else {}), **note}
 
     def _taken(self, make, crop, window, cast):

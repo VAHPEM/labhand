@@ -20,6 +20,7 @@ Repository = "https://github.com/VAHPEM/labhand"
 [project.scripts]
 labhand-mcp = "labhand.mcp_server:main"
 labhand-desktop-mcp = "labhand.desktop.server:main"
+labhand-desktop-real = "labhand.desktop.real_command:main"
 beacon = "beacon.cli:main"
 beacon-mcp = "beacon.mcp_server:main"
 

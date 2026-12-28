@@ -14,6 +14,7 @@ A = "org.a11y.atspi."
 ROOT = "/org/a11y/atspi/accessible/root"
 REGISTRY = (A + "Registry", ROOT)
 PROPS = "org.freedesktop.DBus.Properties"
+DAEMON = ("org.freedesktop.DBus", "/org/freedesktop/DBus")
 CALL_MS = 3000                             # one call to one program; a loaded machine needs more than a moment
 IN_FLIGHT = 100
 MAX_READ = 4000                            # nodes looked at in one call
@@ -27,6 +28,25 @@ PLAIN = {"generic", "panel", "filler", "label", "static", "text", "paragraph", "
          "separator", "scroll bar", "scroll pane", "viewport", "group", "grouping", "section", "redundant object",
          "tool bar", "table", "table row", "table cell", "window", "frame", "tab panel", "unknown"}
 SECRET = "password text"
+SECRET_NUMBER = 40                         # its number, which GTK4 tells for a field that it names "text box"
+# the role of each number, for a toolkit that tells no names (WebKitGTK)
+ROLES = (
+    "invalid,accelerator label,alert,animation,arrow,calendar,canvas,check box,check menu item,color chooser,"
+    "column header,combo box,date editor,desktop icon,desktop frame,dial,dialog,directory pane,drawing area,"
+    "file chooser,filler,focus traversable,font chooser,frame,glass pane,html container,icon,image,internal frame,"
+    "label,layered pane,list,list item,menu,menu bar,menu item,option pane,page tab,page tab list,panel,"
+    "password text,popup menu,progress bar,button,radio button,radio menu item,root pane,row header,scroll bar,"
+    "scroll pane,separator,slider,spin button,split pane,status bar,table,table cell,table column header,"
+    "table row header,tearoff menu item,terminal,text,toggle button,tool bar,tool tip,tree,tree table,unknown,"
+    "viewport,window,extended,header,footer,paragraph,ruler,application,autocomplete,editbar,embedded,entry,chart,"
+    "caption,document frame,heading,page,section,redundant object,form,link,input method window,table row,"
+    "tree item,document spreadsheet,document presentation,document text,document web,document email,comment,"
+    "list box,grouping,image map,notification,info bar,level bar,title bar,block quote,audio,video,definition,"
+    "article,landmark,log,marquee,math,rating,timer,static,math fraction,math root,subscript,superscript,"
+    "description list,description term,description value,footnote,content deletion,content insertion,mark,"
+    "suggestion,push button menu,switch"
+).split(",")
+WEB = "/org/a11y/webkit/"                  # there the outermost node of a web page lies
 LABELLED_BY = 2                            # a relation: the label beside a widget that has no name of its own
 
 
@@ -58,6 +78,8 @@ def connect(address):
 class Bus:
     def __init__(self, connection):
         self.con = connection
+        self.owners = {}                   # the connection behind a well-known name
+        self.web = set()                   # the connections of web pages
         self.silent = set()                # programs that let a call time out in this request: not asked again
 
     def many(self, calls, end):
@@ -116,11 +138,56 @@ class Node:
         self.states, self.interfaces, self.actions = set(), [], []
         self.text = self.value = self.view = None
         self.visible = True
+        self.web = False                   # a part of a WebKitGTK page: its role is mostly told only as a number, GetActions never
+        self.secret = False                # its role's number is that of a password field, whatever its role's name
         self.fail = None                   # why nothing could be read of it: the kind of the Fail
+        self.untold = False                # its states, interfaces, children or role's number were not told
 
 
 def _get(answer, default):
     return default if isinstance(answer, Fail) else answer[0]
+
+
+def role_of(bus, key, end):
+    """The role as `_read` tells it."""
+    name = bus.one(end, key, A + "Accessible", "GetRoleName", None)
+    return name or role_name(bus.one(end, key, A + "Accessible", "GetRole", None))
+
+
+def role_name(number):
+    return ROLES[number] if 0 < number < len(ROLES) else "unknown"
+
+
+def actions_of(bus, nodes, end):
+    """The names of the actions of each node, a Fail where they were not told."""
+    action, out = A + "Action", {}
+    asked = bus.many([(n.key, PROPS, "Get", "(ss)", action, "NActions") if n.web else (n.key, action, "GetActions", None)
+                      for n in nodes], end)
+    calls = []
+    for n, answer in zip(nodes, asked):
+        out[n.key] = answer if isinstance(answer, Fail) else [] if n.web else [str(a[0]) for a in answer[0]]
+        calls += [(n, i) for i in range(min(answer[0], 20))] if n.web and not isinstance(answer, Fail) else []
+    for (n, _), name in zip(calls, bus.many([(n.key, action, "GetName", "(i)", i) for n, i in calls], end)):
+        out[n.key].append(str(_get(name, "")))
+    return [out[n.key] for n in nodes]
+
+
+def _one_name(bus, children, end):
+    """The children with the unique name of their connection. A web page is told by a well-known name and its parts by
+    the unique one: both are one program."""
+    if new := list({k[0] for kids in children for k in kids} - bus.owners.keys()):
+        new = [name for name in new if not name.startswith(":")]
+        found = bus.many([(DAEMON, DAEMON[0], "GetNameOwner", "(s)", name) for name in new], end)
+        bus.owners.update({name: o[0] for name, o in zip(new, found) if not isinstance(o, Fail)})
+    out = [[(bus.owners.get(k[0], k[0]), k[1]) for k in kids] for kids in children]
+    bus.web |= {k[0] for kids in out for k in kids if k[1].startswith(WEB)}
+    return out
+
+
+def extents(bus, key):
+    """The call for the place of a node in its window. A web page tells that as the place on the screen, and as the one
+    in the window the place in the page."""
+    return key, A + "Component", "GetExtents", "(u)", 0 if key[0] in bus.web else 1
 
 
 def _read(bus, nodes, end):
@@ -130,7 +197,7 @@ def _read(bus, nodes, end):
         calls += [(n.key, a, "GetRoleName", None), (n.key, PROPS, "Get", "(ss)", a, "Name"),
                   (n.key, a, "GetState", None), (n.key, a, "GetInterfaces", None), (n.key, a, "GetChildren", None)]
     answers = bus.many(calls, end)
-    children, more = [], []
+    children, more, nameless = [], [], []
     for i, n in enumerate(nodes):
         role, name, states, interfaces, kids = answers[5 * i:5 * i + 5]
         n.fail = role.kind if isinstance(role, Fail) else None
@@ -138,10 +205,23 @@ def _read(bus, nodes, end):
         n.states = states_of(_get(states, [0]))
         n.interfaces = [x.rsplit(".", 1)[1] for x in _get(interfaces, [])]
         children.append(_get(kids, []))
+        n.web = n.key[0] in bus.web
+        n.untold = any(isinstance(answer, Fail) for answer in (states, interfaces, kids))
+        if not n.role and not n.fail:
+            nameless.append(n)
+    for n, number in zip(nameless, bus.many([(n.key, a, "GetRole", None) for n in nameless], end)):
+        n.web, n.role = True, role_name(_get(number, 0))
+        n.untold = n.untold or isinstance(number, Fail)
+    fields = [n for n in nodes if "EditableText" in n.interfaces and not n.web]
+    for n, number in zip(fields, bus.many([(n.key, a, "GetRole", None) for n in fields], end)):
+        n.secret = _get(number, 0) == SECRET_NUMBER
+        n.untold = n.untold or isinstance(number, Fail)
+    acting = [n for n in nodes if "Action" in n.interfaces and n.role not in PLAIN]
+    for n, names in zip(acting, actions_of(bus, acting, end)):
+        n.actions = [] if isinstance(names, Fail) else names
+    for n in nodes:
         if "Component" in n.interfaces:
-            more.append((n, "extents", (n.key, A + "Component", "GetExtents", "(u)", 1)))      # 1: in the window
-        if "Action" in n.interfaces and n.role not in PLAIN:
-            more.append((n, "actions", (n.key, A + "Action", "GetActions", None)))
+            more.append((n, "extents", extents(bus, n.key)))
         if "Text" in n.interfaces and n.role != SECRET and ("EditableText" in n.interfaces or not n.name):
             more.append((n, "text", (n.key, A + "Text", "GetText", "(ii)", 0, -1)))
         if "Value" in n.interfaces:
@@ -156,19 +236,21 @@ def _read(bus, nodes, end):
             labels += [(n, tuple(k)) for kind, keys in answer[0] if kind == LABELLED_BY for k in keys]
         else:
             setattr(n, "view" if what == "extents" else what, answer[0])
+    for n in nodes:
+        if n.web and n.text and not n.text.strip("\ufffc \n"):
+            n.text = None                  # it only holds the places of its parts
     names = bus.many([(k, PROPS, "Get", "(ss)", a, "Name") for _, k in labels], end)
     texts = bus.many([(k, A + "Text", "GetText", "(ii)", 0, -1) for _, k in labels], end)   # GTK4 menu items: here only
     for (n, _), name, text in zip(labels, names, texts):
         n.name = " ".join([n.name, *(str(_get(name, "") or _get(text, "")).split())]).strip()
-    return children
+    return _one_name(bus, children, end)
 
 
 def apps(bus, end):
     """[Node] of the programs on the accessibility bus."""
     keys = [tuple(k) for k in bus.one(end, REGISTRY, A + "Accessible", "GetChildren", None)]
     names = bus.many([(k, PROPS, "Get", "(ss)", A + "Accessible", "Name") for k in keys], end)
-    daemon = ("org.freedesktop.DBus", "/org/freedesktop/DBus")
-    pids = bus.many([(daemon, daemon[0], "GetConnectionUnixProcessID", "(s)", k[0]) for k in keys], end)
+    pids = bus.many([(DAEMON, DAEMON[0], "GetConnectionUnixProcessID", "(s)", k[0]) for k in keys], end)
     out = []
     for key, name, pid in zip(keys, names, pids):
         n = Node(key, "")
@@ -191,7 +273,8 @@ def walk(bus, roots, end, hidden=False):
     What is not in view is not descended into, unless `hidden`."""
     level, off, read = list(roots), 0, len(roots)
     first = bus.many([(n.key, A + "Accessible", "GetChildren", None) for n in level], end)
-    todo = [Node(tuple(k), n.app, n) for n, kids in zip(level, first) for k in _get(kids, [])]
+    first = _one_name(bus, [_get(kids, []) for kids in first], end)
+    todo = [Node(tuple(k), n.app, n) for n, kids in zip(level, first) for k in kids]
     while todo:
         if read >= MAX_READ or time.monotonic() > end:
             return off, False
@@ -200,7 +283,8 @@ def walk(bus, roots, end, hidden=False):
         below = []
         for n, kids in zip(now, _read(bus, now, end)):
             around = n.parent.view
-            n.visible = n.parent.visible and "showing" in n.states
+            # the widget that holds a web page, and the page's outermost box, say nothing of being shown
+            n.visible = n.parent.visible and ("showing" in n.states or not n.states or n.web and n.role == "scroll pane")
             if n.view and around and n.role not in SURFACES:
                 seen = _clip(n.view, around)
                 if n.view[2] > 0 and n.view[3] > 0:

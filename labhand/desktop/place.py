@@ -12,7 +12,7 @@ both measured with GTK 4.22:
 import json
 import time
 
-from atspi import A, PROPS, Fail, Node, _read, states_of
+from atspi import A, PROPS, Fail, Node, _read, extents, states_of
 
 SHELL = ("org.gnome.Shell", "/org/labhand/Hidden")
 SIZE_MAX = 100000                          # the room of a parent that tells no box
@@ -142,7 +142,8 @@ class Places:
 
     def _surface(self, chain, end):
         """(index in the chain of the node with a window of its own, that window, the place of the node's (0,0))."""
-        pid, frame = self.pid(chain[0], end), chain[-1]
+        frame = chain[-1]
+        pid = self.pid(frame, end)         # a web page in it belongs to another process
         window = self.window_of(frame, pid, end)
         popups = [w for w in self.screen.windows(end) if w["pid"] == pid and w["kind"] == "popup"]
         by_id = {w["id"]: w for w in self.screen.windows(end)}
@@ -163,7 +164,9 @@ class Places:
         return len(chain) - 1, window, origin
 
     def _forgets_padding(self, node, end):
-        """GTK4 does, and so may a toolkit that does not say its name; others tell the place as it is."""
+        """GTK4 does, and so may a toolkit that does not say its name; others tell the place as it is, a web page too."""
+        if node.key[0] in self.bus.web:
+            return False
         root = (node.key[0], "/org/a11y/atspi/accessible/root")
         name, version = self.bus.many([(root, PROPS, "Get", "(ss)", A + "Application", p)
                                        for p in ("ToolkitName", "Version")], end)
@@ -227,7 +230,7 @@ class Places:
     # --- what is at a told place. GetAccessibleAtPoint is no help: GTK4 answers without regard to what lies above
 
     def _boxes(self, nodes, end):
-        boxes = self.bus.many([(n.key, A + "Component", "GetExtents", "(u)", 1) for n in nodes], end)
+        boxes = self.bus.many([extents(self.bus, n.key) for n in nodes], end)
         states = self.bus.many([(n.key, A + "Accessible", "GetState", None) for n in nodes], end)
         if nodes:
             self.answered(nodes[0], end, *boxes, *states)

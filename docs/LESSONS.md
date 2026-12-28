@@ -24,7 +24,7 @@
 - **A killed shell is dead some time before it can be collected**, while its last threads end. Read as "still
   running", the answer blamed the bus and not the shell.
 - **A socket path holds 107 bytes.** A long runtime folder is refused at the start, not by an unclear bus error.
-- **GTK4 calls a password field a plain text box** and gives a check box no accessibility action.
+- **GTK4 names a password field a plain text box** (only the number of its role tells it) and gives a check box no accessibility action.
 - **mcp 1.7 goes on after its client closed the pipe**, and a session would stay with it. The server watches its own
   input. Test on the oldest SDK that is allowed, with a real session.
 - **A process that is ending refuses the read of its environment** (also to its owner) while `/proc` still calls it
@@ -104,3 +104,29 @@
   seconds: a picture taken then does not show what is below it.
 - **The method copy of a GStreamer buffer in Python gives the same buffer once more.** A new time set on it also changes the ones that
   still wait in a queue, and an encoder that falls behind then loses frames. Use `copy_region`; test with a slow encoder.
+- **Mutter tells when the last input was, not whose it was.** Our own arrives some milliseconds after the call returns, on a
+  busy machine later, and Ctrl, Shift and Alt count twice; then ours looks like the user's. Every wait for our own input hides
+  one of the user's: measure false stops and missed inputs together before changing the rule.
+- **The accessibility tree tells up to 94 ms late that a window lost the focus.** Ask the shell where it can be asked; without
+  it send no character as a key, only text into a field that was named.
+- **GTK4 tells a password field only by the number of its role:** `GetRoleName` says "text box", `GetRole` says 40. An entry that
+  was only made invisible tells nothing: it shows dots, and an empty one looks like any other.
+- **"Nothing was found" is not "nothing is there".** A read that ran out of time or stopped at its limit found no password field,
+  and that counted as a window without one. Allow only on a read that was complete.
+- **A web page says "focused" beside the field in it that has the keyboard.** When that field was not read, the page alone
+  proves nothing.
+- **A test that nothing arrives proves nothing alone.** Run it again without the guard: there it must arrive.
+- **The owner of an accessibility node is not always the program that the user sees.** A web page belongs to
+  `WebKitWebProcess`, a Flatpak program to `xdg-dbus-proxy`. Judge the window's process and those above it too.
+- **WebKitGTK answers "" to `GetRoleName`, fails on `GetActions`, and tells its first node by a well-known bus name,** the
+  others by the unique one. Ask `GetRole` for the number, `GetName` for each action, and resolve the name to its owner.
+- **What is not in view can have the keyboard.** A search for the focus must read what is scrolled away as well.
+- **A signal can come after the call that needs it.** When something of ours is gone, ask why before making it anew: else the
+  user's halt is lost.
+- **A deleted lock file still locks for whoever holds it,** and the next one makes a new file. After `flock` compare the open
+  file with the one at the path.
+- **PyGObject closes a D-Bus connection that no variable holds,** and its names vanish from the bus without an error.
+- **Whatever is asked between a modifier and its key must be short.** A guard that read the whole page there held Ctrl for up
+  to 5 s, and a `w` typed by the user arrived as Ctrl+W. Judge the whole combination before the first key.
+- **What must hold until the user ends it is deleted by nothing else.** `remove` asked whether a server still runs before it
+  deleted the halt; three ways to ask each left a case (idle, without a helper, not asked yet), and that server acted again.

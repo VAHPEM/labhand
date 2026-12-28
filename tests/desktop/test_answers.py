@@ -70,7 +70,7 @@ def test_the_tools_their_hints_and_provenance(monkeypatch, takes_meta):
 
 @pytest.mark.parametrize("tool", [t for t, a in TOOLS.items() if "screen" in a])
 def test_the_real_screen_is_refused(tool):
-    refused(call(tool, screen="real", **NEEDED.get(tool, {})), "refused: the real screen is not built yet")
+    refused(call(tool, screen="real", **NEEDED.get(tool, {})), "without the option --real")
     refused(call(tool, screen="other", **NEEDED.get(tool, {})), "screen")
 
 

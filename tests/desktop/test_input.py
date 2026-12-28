@@ -215,7 +215,7 @@ def test_a_covered_window_is_pictured_itself(app, tmp_path):
     ("window_do", {"window": "w1", "action": "explode"}, "action must"),
     ("window_do", {"window": "w1", "action": "move"}, "move needs"),
     ("window_do", {"window": "w1", "action": "focus", "x": 4}, "takes no place"),
-    *((tool, {**args, "screen": "real"}, "not built yet") for tool, args in (
+    *((tool, {**args, "screen": "real"}, "without the option --real") for tool, args in (
         ("ui_screenshot", {}), ("ui_click", {"x": 5, "y": 5}), ("ui_drag", {"x1": 5, "y1": 5, "x2": 9, "y2": 9}),
         ("ui_scroll", {"x": 5, "y": 5, "down": 1}), ("ui_key", {"keys": "a"}), ("ui_type", {"text": "a"}),
         ("window_do", {"window": "w1", "action": "focus"})))])

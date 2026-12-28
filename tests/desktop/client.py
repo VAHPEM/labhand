@@ -75,7 +75,8 @@ class Server:
         self.runtime = pathlib.Path(runtime)
         self.folder = self.runtime / "labhand-desktop"
         environ = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "PYTHONDONTWRITEBYTECODE": "1",
-                   "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **DECOYS, "XDG_RUNTIME_DIR": str(runtime), **env}
+                   "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **DECOYS, "LABHAND_REAL_BLOCKED": "1",
+                   "XDG_RUNTIME_DIR": str(runtime), **env}
         self.p = subprocess.Popen([sys.executable, "-m", "labhand.desktop", *options], cwd=root, env=environ,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.n, self.buffer = 0, b""

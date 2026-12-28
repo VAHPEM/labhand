@@ -6,7 +6,8 @@ uses them: by the accessibility layer, or with a pointer and a keyboard of its o
 it.
 
 Run it: `labhand-desktop-mcp`, or `python -m labhand.desktop` (stdio). With the option `--system` it also has six tools
-for the user's own machine ("System tools" below). It needs the extra `labhand[mcp]` and none of the
+for the user's own machine ("System tools" below); with `--real` or `--real-only` it can act on the desktop that the
+user is logged in to ("The real screen" below). It needs the extra `labhand[mcp]` and none of the
 lab's settings. `ui_read` needs tesseract ("Text from the picture"). From the distribution it uses `gnome-shell`, `dbus-daemon`, `pipewire`, `wireplumber`, `fusermount3` and
 `/usr/bin/python3` with `gi`; recording also its GStreamer (`pipewiresrc`, `vp9enc`, `webmmux`).
 
@@ -197,7 +198,8 @@ hands the request on and ends: the new window of the other process is then in `w
 `reason` says so.
 
 A ref names one node of one session. When the node, its program or the session is gone, or another thing took its place,
-the answer is `stale ref`. `screen="real"` is refused: the real screen is not built yet.
+the answer is `stale ref`. `screen="real"` is refused unless the server was started with
+`--real` or `--real-only`.
 
 Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`,
 and `app_open` and everything that acts in a window carry `io.mast/consequential: true`.
@@ -251,6 +253,79 @@ All six carry `io.mast/channel: untrusted`; all but `sys_journal` carry `io.mast
 
 Tested: reading on the real session; notifications on a bus of the tests; services and processes on a unit of the tests; settings
 through dconf in a home of the tests. Changing the sound was tested against a stand-in for `wpctl` only.
+
+## The real screen
+
+**Not yet measured in a logged-in session.** Everything here was tried on a hidden session that plays the part of the real
+one, and on a fake bus. "Known limits of the real screen" names what only a logged-in session can prove.
+
+`screen="real"` is the desktop that the user is logged in to. It is for work that needs an application or a login that is
+open there; everything else belongs on the hidden screen. It asks no question, and it stops as soon as the user touches
+mouse or keyboard.
+
+| Option | What it does |
+|---|---|
+| `--real` | `screen="real"` works, beside the hidden screen |
+| `--real-only` | a narrow server for a caller in a box: only the real screen, and only `desktop_status`, `ui_tree`, `ui_find`, `ui_act`, `ui_set_text`, `ui_screenshot`, `ui_click`, `ui_drag`, `ui_scroll`, `ui_key`, `ui_type`, `window_do`. No tool that starts a program or names a file; not together with `--system` |
+| `--real-idle SECONDS` | act only after so long without the user's input (1 to 3600, default 5) |
+
+On the real screen nothing starts a program, ends the session, records or reads text from the picture. `desktop_status`
+tells about it under `real`: `extension`, `monitors`, `locked`, `halted`, `halt_key`, `accessibility`, and the windows, each
+with `never_touched` when labhand refuses it. The session is found by the user id, never by an environment variable, an
+option or an argument.
+
+What works without our shell extension and what needs it, the command that installs it and who can call it, when an action
+stops, how a halt is cleared, and which windows are never touched: [DESKTOP-REAL.md](DESKTOP-REAL.md). In short:
+
+- without the extension: tree, find, act, set text, whole pictures, keys and text; pointer and window actions are `refused`;
+- only the user installs it, with `labhand-desktop-real install` and a new login;
+- `labhand-desktop-real halt` stops everything there until `labhand-desktop-real resume`.
+
+### Known limits of the real screen
+
+Measured on the session that plays the real one, with GTK4, at a load of 60 to 120 on 32 cores:
+
+- **20 of 20** for click, right click, double click, scroll, drag, moving and minimising windows, set text, `ui_type` with
+  Vietnamese by either way, and keys. **Qt 6 is not tested**: no Qt 6 program or binding is installed there.
+- **False stops.** On a busy machine a call is often `refused: user active` although nobody was there. Nothing wrong is sent;
+  wait and call again. The cause: GNOME counts Ctrl, Shift and Alt as two inputs, mostly 1 to 9 ms apart (all others as one),
+  and the second one looks like the user's. Three other rules were measured beside today's with `ctrl+a BackSpace`, on four
+  cores with twelve busy processes each (load of the machine 45 to 155), and single inputs of the user during a long typing:
+
+  | Rule | False stops | Missed inputs of the user |
+  |---|---|---|
+  | today's: later than 25 ms after ours is the user's | 91 of 240 | 7 of 180 |
+  | the first input after ours is ours, for up to 300 ms | 76 of 200 | 7 of 150 |
+  | the same, and 40 ms for a modifier's second count | 38 of 240 | 29 of 180 |
+  | (second run, a stop after more than 200 ms is a miss) today's | 133 of 270 | 28 of 360 |
+  | today's, and 10 ms for a modifier's second count | 76 of 270 | 45 of 360 |
+
+  Whatever made false stops fewer made the user's input be missed more often, so today's rule stays.
+- **Missed input.** On the load above about 1 in 13 single inputs of the user was not seen, or stopped the action later than
+  200 ms (up to 0.5 s); in an earlier run on the same machine 9 of 160 (none of 80 keys, 9 of 80 mouse moves), where the
+  last own event came at most 135 ms later. No key stayed down. What falls into the few milliseconds before labhand's own
+  input arrives is not seen; a real hand sends more than one movement.
+- **A key on its way.** When a terminal comes to the front between two keys, one named key (an arrow, say) can still
+  arrive there: 1 in 20 tries with the extension, 3 in 20 without it. No text did, in 80 tries of typing and pasting; of a
+  paste Ctrl+V itself may arrive, not the text.
+- With more than one monitor or a scale other than 1 every pointer action is `refused`; text, keys and a picture of the
+  whole screen work.
+- GNOME Shell 50 only.
+
+**Only a logged-in session can prove**, and part B must measure:
+
+1. a real mouse and keyboard, through the kernel, stop an action, and how many of their events are missed;
+2. how often false stops come on a normal graphics card and load;
+3. polkit's dialog, the lock screen, the login keyring's dialog: nothing arrives, each also in the middle of an action;
+4. what `org.gnome.ScreenSaver` answers there, and that the remote session's end at a lock is no halt;
+5. GNOME's sign for a remote session is seen by the user, and ending it there is a halt;
+6. `labhand-desktop-real install` and a new login load the extension; `remove` and a new login leave nothing but a halt;
+7. the halt key in every state: over a full-screen window, a menu, the overview;
+8. the user's clipboard with other programs as its owner (a browser, files, pictures);
+9. real applications: Qt 6, browsers, Electron, GTK 3, Xwayland; the installed terminals and password managers are refused;
+   how often a real web page is too large or too slow to be read whole (4000 parts, 4 s), so that nothing is pressed in it;
+10. a session of many hours, a logout and login while the server runs, suspend and resume;
+11. a mouse or keyboard that sends events while nobody touches it (a jittering sensor) would keep labhand out.
 
 ## How it is kept apart
 
@@ -314,6 +389,12 @@ Environment variables of the server:
 Those that start a real session skip, with the reason, where GNOME or `gi` is missing.
 
 `test_reading_live.py` skips where tesseract or a language is missing; `LABHAND_DESKTOP_TESSERACT` names another one.
+
+The real screen: `test_real_*.py`. No test reaches the session of the user who is logged in: `tests/conftest.py` sets
+`LABHAND_REAL_BLOCKED`, which can only close the way there, and `test_real_blocked.py` sees it refuse. A hidden session
+plays the real one (`stage.py`), its address goes in by a constructor's argument, and a second client plays the user's hand
+(`user_hand.py`). `test_real_refused.py` and `test_real_fake.py` run again with a copy of the code without the guard:
+there the input must arrive.
 
 `test_press.py` makes the pictures wrong on purpose: the click must be taken back.
 `test_padding.py` clicks by ref in many layouts. By default it runs a fixed sample, 5 of its 80 parts; with

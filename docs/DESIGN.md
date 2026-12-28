@@ -172,6 +172,11 @@ the button is let go), `engine.py` (the virtual pointer, keyboard and clipboard 
 (the process in the session that writes and checks the video), `videos.py` (its files: limits, handing out),
 `answers.py` (the form of an answer), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
 D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders).
+With `--real` or `--real-only` (`docs/DESKTOP-REAL.md`) also `real.py` (the server's side), `real_target.py` (where the
+user's session is, the locks, the halt), and beside that session `real_helper.py` (what is asked before a request),
+`real_screen.py` (the windows, with and without the extension), `real_gestures.py` (the requests, with the guard before
+every input), `real_guard.py` (what is never touched), `real_engine.py` (the user's hand, letting go, the user's
+clipboard); `real_command.py` is the user's own command `labhand-desktop-real`, which no server uses.
 With `--system` also `system.py` (the tools for the user's own machine), over `system_services.py` (units, journal),
 `system_processes.py`, `system_sound.py` (sound, notifications), `system_settings.py`, `system_guard.py` (what is never
 stopped), `system_mask.py` (hides secrets) and `system_run.py` (programs with a time limit).

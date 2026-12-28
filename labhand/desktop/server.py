@@ -1,7 +1,8 @@
 """The MCP server `labhand-desktop` (stdio): a hidden GNOME session on this machine, read, seen and driven.
 
 Run: labhand-desktop-mcp, or python -m labhand.desktop. With --system it also has the tools of system.py, which act on
-the user's own session; without it they do not exist. Needs the `mcp` package, 1.x (>= 1.7) or 2.x. It needs none
+the user's own session; without it they do not exist. With --real or --real-only screen="real" is the desktop the user
+is logged in to (real.py). Needs the `mcp` package, 1.x (>= 1.7) or 2.x. It needs none
 of the lab's settings. Every tool answers with one JSON object, ui_screenshot with a picture after it;
 docs/DESKTOP.md explains the fields.
 
@@ -34,6 +35,7 @@ except ImportError as _e1:
         raise SystemExit("labhand-desktop needs the MCP SDK (mcp >= 1.7): pip install \"labhand[mcp]\"\n"
                          f"(mcp 1.x: {_e1}; mcp 2.x: {_e2})")
 
+from . import real
 from .answers import result
 from .recording import CALL
 from .session import Session
@@ -42,6 +44,7 @@ CHANNEL, CONSEQUENTIAL = "io.mast/channel", "io.mast/consequential"
 LEAVE_S = 3
 _TAKES = inspect.signature(_Server.tool).parameters
 _META, _ARGUMENTS = {}, {}
+_LEFT_OUT = set()                          # tools that this server does not offer: --real-only
 _MIME = "mimeType" if "mimeType" in ImageContent.model_fields else "mime_type"
 
 
@@ -60,7 +63,7 @@ def _content(answer):
 
 class _DesktopServer(_Server):
     async def list_tools(self, *a, **kw):
-        tools = await super().list_tools(*a, **kw)
+        tools = [t for t in await super().list_tools(*a, **kw) if t.name not in _LEFT_OUT]
         if "meta" not in _TAKES:           # an old 1.x
             for t in tools:
                 if "meta" in type(t).model_fields:
@@ -71,6 +74,8 @@ class _DesktopServer(_Server):
 
     async def call_tool(self, name, arguments, *a, **kw):
         """Arguments that do not fit are an answer like every other, not a protocol error."""
+        if name in _LEFT_OUT:
+            return _answer([TextContent(type="text", text=_text(result(False, "refused", f"no tool {name!r} here")))])
         if name not in _ARGUMENTS:
             return await super().call_tool(name, arguments, *a, **kw)
         if unknown := sorted(set(arguments or {}) - _ARGUMENTS[name]):
@@ -129,7 +134,10 @@ def desktop_stop(screen: str = "hidden"):
 @_tool("Hidden desktop status", reads=True)
 def desktop_status():
     """Whether a hidden session runs (`running`), and its open windows."""
-    return session.status()
+    if not session.real:
+        return session.status()
+    hidden = result() if session.only_real else session.status()
+    return {**hidden, "real": session.real.status()}
 
 
 @_tool("Open a program in the hidden desktop", consequential=True, open_world=True)
@@ -239,6 +247,8 @@ def record_stop(screen: str = "hidden"):
 
 def _leave():
     """The end: let go of the session (its watcher removes it) and of any call that still waits."""
+    if session.real:
+        session.real.close()
     session.close()
     os._exit(0)
 
@@ -257,7 +267,20 @@ def main():
                                      description="MCP server (stdio): a hidden GNOME session on this machine")
     parser.add_argument("--system", action="store_true", help="also offer the tools for the user's own machine: "
                         "notifications, sound, services, processes, journal, GNOME settings")
-    if parser.parse_args().system:
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--real", action="store_true", help="also allow screen=\"real\": the user's own session")
+    which.add_argument("--real-only", action="store_true", help="only the real screen, and no tool that starts a "
+                       "program or names a file; not with --system")
+    parser.add_argument("--real-idle", type=real.seconds, default=real.real_target.IDLE_S, metavar="SECONDS",
+                        help="act on the real screen only after so long without the user's input (default 5)")
+    options = parser.parse_args()
+    if options.real_only and options.system:
+        parser.error("--real-only does not go with --system")
+    if options.real or options.real_only:
+        session.real, session.only_real = real.users(options.real_idle), options.real_only
+    if options.real_only:
+        _LEFT_OUT.update(set(_ARGUMENTS) - set(real.ONLY))
+    if options.system:
         from .system import register
         register(_tool)
     threading.Thread(target=_end_with_input, daemon=True).start()
