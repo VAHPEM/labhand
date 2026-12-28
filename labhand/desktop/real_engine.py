@@ -292,10 +292,7 @@ class RealEngine(engine.Engine):
             self.types, self.ours = tuple(told.get("mime-types", ((),))[0]), bool(told.get("session-is-owner"))
 
     def _read(self, mime, limit):
-        answer, fds = self.con.call_with_unix_fd_list_sync(
-            engine.RD, self.session, engine.RD + ".Session", "SelectionRead", GLib.Variant("(s)", (mime,)), None, 0,
-            engine.CALL_MS, None, None)
-        fd, out, end = fds.get(answer.unpack()[0]), b"", time.monotonic() + 2
+        fd, out, end = self.selection(mime), b"", time.monotonic() + 2
         try:
             os.set_blocking(fd, False)
             while time.monotonic() < end:
@@ -320,7 +317,10 @@ class RealEngine(engine.Engine):
             raise Refuse("the user's clipboard holds too many kinds of content to put them back; it is left alone")
         out, left = {}, KEEP_MAX
         for mime in types:
-            out[mime] = self._read(mime, left)
+            try:
+                out[mime] = self._read(mime, left)
+            except GLib.Error as e:
+                raise Refuse(f"the user's clipboard could not be read, so it is left alone: {e.message}") from None
             left -= len(out[mime])
         return out
 

@@ -47,12 +47,9 @@ class Hand(engine.Engine):
 
     def read(self, mime):
         try:
-            answer, fds = self.con.call_with_unix_fd_list_sync(
-                engine.RD, self.session, engine.RD + ".Session", "SelectionRead", GLib.Variant("(s)", (mime,)), None, 0,
-                2000, None, None)
+            fd, out, end = self.selection(mime), b"", time.monotonic() + 2
         except GLib.Error:
             return None
-        fd, out, end = fds.get(answer.unpack()[0]), b"", time.monotonic() + 2
         os.set_blocking(fd, False)
         while time.monotonic() < end:
             GLib.MainContext.default().iteration(False)

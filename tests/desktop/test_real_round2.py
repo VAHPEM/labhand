@@ -402,7 +402,7 @@ def test_a_dialog_that_opens_right_before_an_input_is_named(_gi, what, said):
     assert said in done.stdout, done.stdout + done.stderr
 
 
-# --- F: which input is taken for the user's. The rule stayed: other ones missed more of the user's (docs/DESKTOP.md)
+# --- F: which input is taken for the user's. The rule stayed: other ones missed more of the user's (docs/DESKTOP-REAL.md)
 
 PLAYED = """import json, sys, types
 sys.path.insert(0, sys.argv[1])

@@ -71,7 +71,7 @@ def test_the_tools_of_each_option(one):
         assert "desktop_start" in one.call("ui_tree")["reason"]        # the hidden screen is there as ever
         return
     assert set(tools) == set(real.ONLY) == set(TOOLS) - {"app_open", "desktop_start", "desktop_stop", "ui_read",
-                                                        "record_start", "record_stop"}
+                                                        "record_start", "record_stop", "workflow_save", "workflow_run"}
     assert not {"argv", "save_to", "path", "file"} & set().union(*tools.values())
     for name in ("ui_tree", "ui_key", "window_do"):
         r = one.call(name, **NEEDED.get(name, {}))

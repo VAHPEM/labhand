@@ -62,6 +62,8 @@
 - **Mutter 50 never enables the clipboard twice in one session**: after `DisableClipboard` the next `EnableClipboard`
   fails with "Already enabled". Enable it once and take the offer back with an empty `SetSelection`.
 - **The shell reads every new clipboard offer at once**, before Ctrl+V. That read is not the program's.
+- **Mutter ends a clipboard read a moment after its reader has seen the end.** A second read right after it can fail with
+  "Tried to read in parallel" (27 of 11529 pairs), which looks like an empty clipboard. Ask again.
 - **The shell calls a window maximised or minimised before its size or the focus has followed.** Wait for that too, or
   the answer holds the old place.
 - **The button that the pointer just left is still lit for a moment.** Two pictures compared too soon show a neighbour.
@@ -92,6 +94,12 @@
   limit interrupts it. End the repeat at every character that can begin it, cut the text first, and time hostile texts.
 - **dconf keeps `dconf/user` in the runtime folder and in the configuration folder.** A test that uses one folder for both
   has its database called corrupt, while `gsettings set` ends with 0. Read back what was set.
+- **GTK4 does not tell an empty password field from any other field**; only the dots that stand in it afterwards do. Who
+  records input must decide after the call, and leave out what it could not see (keys that also closed the window).
+- **The same focus before and after a call does not say that the keys went there**: `Tab`, a password, `Return` can end
+  where it began, and a terminal without echo looks like a list. Look at what the keys can do, not only at both ends.
+- **A name that is somewhere in the window does not tell the row.** With one row left, "Ann" in a line "Last viewed"
+  made the step for Ann's row act on Bob's. Compare the names of the row itself.
 - **Tesseract takes one background for a whole page.** A dark button on a light window is a black block to it. Turn each
   area of one colour into dark on white first (`labhand/desktop/paper.py`).
 - **Tesseract with `eng+vie` drops Vietnamese accents on short texts**, since the English model wins with a high confidence.

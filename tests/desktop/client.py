@@ -107,8 +107,9 @@ class Server:
                 self.buffer += data
             line, self.buffer = self.buffer.split(b"\n", 1)
             message = json.loads(line)
-            if message.get("id") == n:
+            if message.get("id") in (n if isinstance(n, tuple) else (n,)):
                 assert "result" in message, message
+                self.last = message["id"]  # which one it was, where any of several is waited for
                 return message["result"]
 
     def call(self, tool, **arguments):

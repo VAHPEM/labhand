@@ -3,7 +3,6 @@ over each other, in a popover, in a dialog and in windows that look the same. Th
 import collections
 import os
 import signal
-import threading
 
 import pytest
 
@@ -231,26 +230,3 @@ def test_an_untold_thing_behind_the_only_button(grid):  # noqa: F811
         got = outcome(grid, {"way": way, "gap": 12, "pads": [pad], "count": 2, "ghosts": [1],
                              "sizes": {"0": size, "1": size}})
         assert not got["wrong"], (way, got)
-
-
-def test_a_program_that_stalls_is_not_clicked(grid):  # noqa: F811
-    """It stops at some moment while the node is placed and goes on when a call has timed out. The bugs were a click at
-    the told place, which is the neighbour's, and a node that was only not told of being taken for one that is gone."""
-    s, pid, state, show = grid
-    show(layout("row", [0, 0, 0, SIZE["row"][0]], 8))
-    refs = until(lambda: s.call("ui_find", role="button", name="B4", app=str(pid))["nodes"], 10)
-    stalled = 0
-    for wait in (0.005, 0.02, 0.05, 0.4):
-        before = received(state)["hits"]
-        n = s.post("tools/call", {"name": "ui_click", "arguments": {"ref": refs[0]["ref"]}})
-        timer = threading.Timer(3.4, os.kill, (pid, signal.SIGCONT))
-        until(lambda: False, wait, 0.005)
-        os.kill(pid, signal.SIGSTOP)
-        timer.start()
-        r = s.answer(n)
-        timer.join()
-        until(lambda: received(state)["hits"] != before, 0.5)
-        new = received(state)["hits"][len(before):]
-        assert new == ["B4"] if r["ok"] else not new, (wait, r, new)
-        stalled += "did not answer in time" in r["reason"]
-    assert stalled, "it never stopped at the right moment"

@@ -153,6 +153,21 @@ class Engine:
 
     # --- the clipboard
 
+    def selection(self, mime):
+        """A pipe with what the clipboard holds. The shell ends a read a moment after the reader has seen its end, and
+        refuses the next one until then (27 of 11529 times): it is asked again."""
+        end = time.monotonic() + 1
+        while True:
+            try:
+                answer, fds = self.con.call_with_unix_fd_list_sync(
+                    RD, self.session, RD + ".Session", "SelectionRead", GLib.Variant("(s)", (mime,)), None, 0, CALL_MS,
+                    None, None)
+                return fds.get(answer.unpack()[0])
+            except GLib.Error as e:
+                if time.monotonic() > end or not e.matches(Gio.dbus_error_quark(), Gio.DBusError.LIMITS_EXCEEDED):
+                    raise
+                time.sleep(0.005)
+
     def _transfer(self, *signal):
         """A program reads the clipboard: write the text into the pipe it gets. One that does not read is given up."""
         serial = signal[5].unpack()[1]

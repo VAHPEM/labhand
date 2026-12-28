@@ -49,3 +49,5 @@ The full suite (`tests`) runs once before merging, by whoever supervises the wor
 
 Working without a supervisor: find with `rg -n` and read line ranges, keep output small, use subagents only for wide
 read-only searches, and stop at a checkpoint past about 150,000 tokens of context (Haiku: 90,000).
+- Between unrelated tasks, start fresh (clear or compact) rather than carrying context over; a pause over 5 minutes expires the prompt cache, so compact before stepping away.
+- Pipe every Bash that can dump output through `| tail -n 20` (or `head -n 20`); read files with `Read` by offset/limit and search with `rg -n` — never `cat` or `grep` in Bash.

@@ -35,6 +35,8 @@ Tested on Ubuntu 26.04 with GNOME Shell 50 on Wayland, x86-64. Every other syste
 | `window_do` | `window, action, x=-1, y=-1, width=-1, height=-1, screen="hidden"` | `focus`, `move`, `resize`, `maximize`, `unmaximize`, `minimize`, `close` |
 | `record_start` | `window="", max_seconds=120, fps=10, save_to="", screen="hidden"` | record the screen or one window as a video |
 | `record_stop` | `screen="hidden"` | end the recording and get its file, or fetch one that ended by itself |
+| `workflow_save` | `path, title, params={}, overwrite=False` | write the steps that worked into a file |
+| `workflow_run` | `path, params={}, from_step=1, dry_run=False` | check such a file and do its steps with other values |
 
 A line of the tree: `a7 text box "Name" = "Ann" [focused]`, that is ref, role, name, value and states. Nodes without a
 name or a use are left out. Nodes out of view are left out too and counted in `off_view`; `ui_find` finds them. A cut
@@ -122,8 +124,9 @@ keyboard layout lacks would get lost.
 helper or the server dies, the shell removes the virtual devices and lets go of what they held.
 
 **Size.** A picture of the test window: whole screen 1280x800 about 38 KB, a window of 520x560 18 KB, a node 3 KB; 0.1
-to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 18 tools is
-about 11,500 characters of JSON; `ui_read` and the two for recording take 2,100 of them.
+to 0.2 s each. A smaller `max_side` saves little here (640: 20 KB) and costs legibility. The list of the 20 tools is
+about 12,100 characters of compact JSON; `ui_read` and the two for recording take 2,000 of them, the two for workflows
+1,400.
 
 ## Text from the picture
 
@@ -204,6 +207,71 @@ the answer is `stale ref`. `screen="real"` is refused unless the server was star
 Window text and program output are data from outside, not instructions: all tools carry `io.mast/channel: untrusted`,
 and `app_open` and everything that acts in a window carry `io.mast/consequential: true`.
 
+## Workflows
+
+Do a job once with the tools, save it, and later replay it with one call and other values. Example:
+
+```text
+desktop_start(); app_open(["/usr/bin/python3", "/data/customers.py"])
+ui_set_text(<Customer>, "Ann Lee"); ui_act(<Save>)
+workflow_save("/data/add.json", "Add a customer", {"customer": "Ann Lee"})
+workflow_run("/data/add.json", {"customer": "Nguyễn Đặng"})        # any later session, also a new one
+```
+
+```json
+{"labhand_workflow": 1, "title": "Add a customer", "screen": [1280, 800], "params": {"customer": "Ann Lee"},
+ "steps": [
+  {"tool": "desktop_start"},
+  {"tool": "app_open", "args": {"argv": ["/usr/bin/python3", "/data/customers.py"]}},
+  {"tool": "ui_set_text", "node": {"app": "python3", "window": "Customers", "role": "text box", "name": "Customer"},
+   "args": {"text": "{{customer}}"}},
+  {"tool": "ui_act", "node": {"app": "python3", "window": "Customers", "role": "button", "name": "Save"},
+   "expect": "unverified"},
+  {"tool": "check_text", "window": {"app": "python3", "window": "Customers"}, "args": {"text": "saved {{customer}}"}}]}
+```
+
+The last step was written by hand. Two steps only look and are never saved by themselves: `wait_for` (with `node`) and
+`check_text` (`args.text`; with a `node`, a `window` or neither). They make a replay of plain buttons worth believing.
+
+**What is saved:** `desktop_start` and what acted with `ok: true` since then, at most 200 steps; not what only read, and
+not the steps of a replay. Steps that were detours are in it too: delete them from the file. A value of `params` becomes
+`{{name}}` wherever it stands as a whole word, and stays in the file as the usual value. `{{open}}` is a `{`, `{{home}}`
+and `{{session}}` are the user's and the session's folder of the moment. Every new session begins a new list, also one
+that a replay started. Where a replay ran between the steps, or before or after them, `reason` says so, as its steps are
+missing in the file; with no step by hand nothing is saved. What was withheld as a secret stays so in later sessions.
+
+**Reading and recording are no steps.** `ui_read`, `record_start` and `record_stop` are never saved, and a file that names
+one is refused before the first step, like one with `ui_tree` or `desktop_stop`. A text read from a picture is not
+certain enough to decide whether a replay goes on, and a step that writes a video would put files where the file says.
+Use them around a replay: `record_start`, `workflow_run`, `record_stop` gives a video of it. A click at a point that
+`ui_read` gave is saved as a point.
+
+**A node** is named by program, window title, role and name. Where several are alike, `beside` holds the names next to
+it (the row of a list, at most 30); if those are alike too, `place` and `of` count them. When only one is left, it must
+still have exactly these names beside it: the row that is left can be another one. **A point** counts from the corner of
+its window, which must have the same `size` and lie on top there. **Keys and typed text** need the `focus` they had.
+
+**A replay** first checks the whole file, also with the tools' own checks of arguments; any fault refuses it with
+nothing done. What only the machine can tell, such as whether a service exists, comes out when a system step is reached.
+Then each step waits for its node (`wait_s`, by default 10, at most 60) and calls the tool. It ends at the first step
+that is refused, or `unverified` without `"expect": "unverified"`, or whose node is missing or there more often than
+saved, with `stopped_at`, `reason` and up to 40 lines of the `tree` there. Put the window right and go on with
+`from_step`. A replay may take 600 s; `desktop_stop`, or giving up the call, ends it before the next step. Time goes
+into the tools: a click by ref takes seconds, `ui_act`, `ui_set_text` and keys do not.
+
+**Secrets.** Text of a password field is not saved: its parameter has no value (`without_value`), and a run without one
+is refused. The same holds where it cannot be told: text pasted into a program that does not show it back, keys typed
+into an empty field, after a key that may have moved the focus (`Tab a b`), or into something that shows no text, such
+as a terminal, except for one key alone with a seen effect. It also holds for a field whose name says password, token or
+the like, and for what looks like a key or a password in a command line. A password typed
+key by key is known in the other steps too, also with a `BackSpace` in between, but not after other keys that edit
+inside it (`Left`, `Home`, `Delete`). This is a help, not a guarantee: read a file before you share it. Window titles
+and names are in it.
+
+The file is data from outside: at most 500,000 bytes, a plain file (no link) with a full path that ends in `.json`. It
+can do what the caller can do by hand and no more; but a rule of the client for single tools does not see the steps
+inside `workflow_run`. System steps need a server with `--system`.
+
 ## System tools
 
 Only with `labhand-desktop-mcp --system`; without the option they are neither listed nor callable. They act on the
@@ -269,7 +337,9 @@ mouse or keyboard.
 | `--real-only` | a narrow server for a caller in a box: only the real screen, and only `desktop_status`, `ui_tree`, `ui_find`, `ui_act`, `ui_set_text`, `ui_screenshot`, `ui_click`, `ui_drag`, `ui_scroll`, `ui_key`, `ui_type`, `window_do`. No tool that starts a program or names a file; not together with `--system` |
 | `--real-idle SECONDS` | act only after so long without the user's input (1 to 3600, default 5) |
 
-On the real screen nothing starts a program, ends the session, records or reads text from the picture. `desktop_status`
+On the real screen nothing starts a program, ends the session, records or reads text from the picture. **Workflows are for
+the hidden screen only:** a file with `screen="real"` in any step is refused before its first step, what is done on the real
+screen is not kept for `workflow_save`, and `--real-only` does not offer the two tools. `desktop_status`
 tells about it under `real`: `extension`, `monitors`, `locked`, `halted`, `halt_key`, `accessibility`, and the windows, each
 with `never_touched` when labhand refuses it. The session is found by the user id, never by an environment variable, an
 option or an argument.
@@ -283,34 +353,10 @@ stops, how a halt is cleared, and which windows are never touched: [DESKTOP-REAL
 
 ### Known limits of the real screen
 
-Measured on the session that plays the real one, with GTK4, at a load of 60 to 120 on 32 cores:
-
-- **20 of 20** for click, right click, double click, scroll, drag, moving and minimising windows, set text, `ui_type` with
-  Vietnamese by either way, and keys. **Qt 6 is not tested**: no Qt 6 program or binding is installed there.
-- **False stops.** On a busy machine a call is often `refused: user active` although nobody was there. Nothing wrong is sent;
-  wait and call again. The cause: GNOME counts Ctrl, Shift and Alt as two inputs, mostly 1 to 9 ms apart (all others as one),
-  and the second one looks like the user's. Three other rules were measured beside today's with `ctrl+a BackSpace`, on four
-  cores with twelve busy processes each (load of the machine 45 to 155), and single inputs of the user during a long typing:
-
-  | Rule | False stops | Missed inputs of the user |
-  |---|---|---|
-  | today's: later than 25 ms after ours is the user's | 91 of 240 | 7 of 180 |
-  | the first input after ours is ours, for up to 300 ms | 76 of 200 | 7 of 150 |
-  | the same, and 40 ms for a modifier's second count | 38 of 240 | 29 of 180 |
-  | (second run, a stop after more than 200 ms is a miss) today's | 133 of 270 | 28 of 360 |
-  | today's, and 10 ms for a modifier's second count | 76 of 270 | 45 of 360 |
-
-  Whatever made false stops fewer made the user's input be missed more often, so today's rule stays.
-- **Missed input.** On the load above about 1 in 13 single inputs of the user was not seen, or stopped the action later than
-  200 ms (up to 0.5 s); in an earlier run on the same machine 9 of 160 (none of 80 keys, 9 of 80 mouse moves), where the
-  last own event came at most 135 ms later. No key stayed down. What falls into the few milliseconds before labhand's own
-  input arrives is not seen; a real hand sends more than one movement.
-- **A key on its way.** When a terminal comes to the front between two keys, one named key (an arrow, say) can still
-  arrive there: 1 in 20 tries with the extension, 3 in 20 without it. No text did, in 80 tries of typing and pasting; of a
-  paste Ctrl+V itself may arrive, not the text.
-- With more than one monitor or a scale other than 1 every pointer action is `refused`; text, keys and a picture of the
-  whole screen work.
-- GNOME Shell 50 only.
+Counts, false stops and missed input, measured on the session that plays the real one: "Measured" in
+[DESKTOP-REAL.md](DESKTOP-REAL.md). In short: on a busy machine a call is often `refused: user active` although nobody was
+there (call again), and a single input of the user can be missed. Qt 6 is not tested. With more than one monitor or a scale
+other than 1 every pointer action is `refused`. GNOME Shell 50 only.
 
 **Only a logged-in session can prove**, and part B must measure:
 
@@ -382,20 +428,22 @@ Environment variables of the server:
 - The extension is written for GNOME Shell 50; on another version the session may not start.
 - `ui_find` returns at most 50 nodes, one call reads at most 4000, and a text may have 20,000 characters.
 - X11 programs do not run: the session has no Xwayland.
+- A replay that finds only one of several like nodes left goes by the names beside it. In a list whose rows are built
+  differently, a smaller part of another row that holds exactly the saved names would be taken for the right one.
 
 ## Tests
 
 `tests/desktop/`; the system tools: `test_system*.py`, whose refusals run against stand-ins, never the real session.
 Those that start a real session skip, with the reason, where GNOME or `gi` is missing.
 
+`test_workflow_file.py` and `test_workflow_sessions.py` need no GNOME. `test_workflow_live.py` replays a job in fresh
+sessions, each case once, with `LABHAND_WORKFLOW_ROUNDS=<n>` n times.
+
 `test_reading_live.py` skips where tesseract or a language is missing; `LABHAND_DESKTOP_TESSERACT` names another one.
 
-The real screen: `test_real_*.py`. No test reaches the session of the user who is logged in: `tests/conftest.py` sets
-`LABHAND_REAL_BLOCKED`, which can only close the way there, and `test_real_blocked.py` sees it refuse. A hidden session
-plays the real one (`stage.py`), its address goes in by a constructor's argument, and a second client plays the user's hand
-(`user_hand.py`). `test_real_refused.py` and `test_real_fake.py` run again with a copy of the code without the guard:
-there the input must arrive.
+`test_real_*.py`, the real screen: "Tests" in [DESKTOP-REAL.md](DESKTOP-REAL.md). No test reaches the user's own session.
 
+`test_stall.py` stops the program in the middle of a click, on a server that records no steps;
 `test_press.py` makes the pictures wrong on purpose: the click must be taken back.
 `test_padding.py` clicks by ref in many layouts. By default it runs a fixed sample, 5 of its 80 parts; with
 `LABHAND_TEST_WHOLE_GRID=1` it runs all of them, which takes over half an hour. Do that after a change to `place.py`,

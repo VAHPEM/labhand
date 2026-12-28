@@ -82,18 +82,27 @@ def _wanted(action, target, value):
     return "default", True
 
 
+def check_audio(action, target, value):
+    """Refuse what the arguments alone show to be wrong; the field and its new value, None for status."""
+    one_of("action", action, ("status", "volume", "mute", "default"))
+    word("target", target, empty=True)
+    if action != "status":
+        return _wanted(action, target, value)
+    if value:
+        raise No("status takes no value")
+    return None
+
+
 @answered
 def audio(action, target, value):
-    one_of("action", action, ("status", "volume", "mute", "default"))
-    if action == "status":
-        if value:
-            raise No("status takes no value")
+    change = check_audio(action, target, value)
+    if not change:
         nodes = _nodes()
         chosen = [_pick(nodes, target)] if target else nodes
         missing = max(0, len(chosen) - MOST_NODES)
         return result(nodes=[_public(n) for n in chosen[:MOST_NODES]], left_out=missing,
                       reason=f"{missing} more left out" if missing else "")
-    key, wanted = _wanted(action, target, value)
+    key, wanted = change
     nodes = _nodes()
     node = _pick(nodes, target)
     old, note = node[key], ""
@@ -133,13 +142,18 @@ def _quoted(text):
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
 
 
-@answered
-def notify(title, body, urgency):
+def check_notify(title, body, urgency):
+    """Refuse what the arguments alone show to be wrong."""
     one_of("urgency", urgency, tuple(URGENCY))
     plain("title", title, 200)
     plain("body", body, 2000)
     if not clean(title).strip():
         raise No("title is missing")
+
+
+@answered
+def notify(title, body, urgency):
+    check_notify(title, body, urgency)
     body = "\n".join(clean(x) for x in body.splitlines())
     for mark, name in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")):     # a body may hold markup; ours is text
         body = body.replace(mark, name)

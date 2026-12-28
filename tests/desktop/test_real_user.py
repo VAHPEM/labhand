@@ -16,7 +16,7 @@ TRIALS = 40
 F9 = 0xffc6
 LIMIT_S = 0.2
 MISSED = {"key": 2, "move": 8}             # a key is two inputs; a real mouse sends more than the one that comes here
-MISSED_BUSY = 12                           # more work than cores: the shell itself then takes long to tell (docs/DESKTOP.md)
+MISSED_BUSY = 12                           # more work than cores: the shell itself then takes long to tell (docs/DESKTOP-REAL.md)
 # what the sign ends: the first two (input and screen) are those of the user's hand, which has no keyboard but this one
 SIGNS = "[...Main.panel.statusArea.screenSharing._handles].slice(2)"
 

@@ -56,20 +56,28 @@ def ran(answer):
 def test_pointer_20_of_20_with_the_extension(sheet):
     rig, log, _, window = sheet
     x, y = area(rig, window)
-    count = collections.Counter()
+    count, left = collections.Counter(), [FALSE_STOPS]         # so many for this whole test
+
+    def sent(name, *args, **kw):
+        """Do it, again when our own input was taken for the user's; returns how many events there were before."""
+        while True:
+            seen, r = len(events(log)), rig.act(name, *args, **kw)
+            if r["status"] != "refused" or "user active" not in r["reason"] or not left[0]:
+                ran(r)
+                return seen
+            left[0] -= 1
+            print("false stop:", name, r["reason"])
     for i in range(N):
         for kind, name, args, want in (
                 ("click", "click", {"x": x, "y": y}, ["press"]),
                 ("right", "click", {"x": x, "y": y, "button": "right"}, ["press"]),
                 ("double", "click", {"x": x, "y": y, "count": 2}, ["press", "press"]),
                 ("scroll", "scroll", {"x": x, "y": y, "down": 2}, ["scroll"])):
-            seen = len(events(log))
-            ran(rig.act(name, **args))
+            seen = sent(name, **args)
             got = until(lambda: (e := [e for e in events(log)[seen:] if e[1] in want]) and len(e) >= len(want) and e, 2)
             right = got and (kind != "right" or got[0][2] == 3) and (kind != "double" or got[-1][3] == 2)
             count[kind] += bool(right)
-        seen = len(events(log))
-        ran(rig.act("drag", x - 100, y - 40, x + 80, y + 20))
+        seen = sent("drag", x - 100, y - 40, x + 80, y + 20)
         moved = until(lambda: (e := events(log, "drag")) and [d for d in events(log)[seen:] if d[1] == "drag"], 2)
         count["drag"] += bool(moved) and abs(moved[-1][2] - 180) < 3 and abs(moved[-1][3] - 60) < 3
     print("GTK4, with the extension:", dict(count))
@@ -95,8 +103,11 @@ def text_and_keys(rig, log, pid):
             if "user active" not in r["reason"]:
                 break
             stops["false stops"] += 1
-        count["key"] += r["status"] != "refused" and bool(until(lambda: last() == "", 2)) and [
+        right = r["status"] != "refused" and bool(until(lambda: last() == "", 2)) and [
             e[2] for e in events(log)[seen:] if e[1] == "key"] == ["Control_L", "a", "BackSpace"]
+        count["key"] += right
+        if not right:
+            print("missed:", i, r, events(log)[seen:])
     print(dict(stops) or "no false stop", "in", N, "trials of keys")
     return count
 

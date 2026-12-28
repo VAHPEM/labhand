@@ -171,7 +171,9 @@ the button is let go), `engine.py` (the virtual pointer, keyboard and clipboard 
 `paper.py` (makes dark letters on white of a screen), `recording.py` (the server's side of a recording), `recorder.py`
 (the process in the session that writes and checks the video), `videos.py` (its files: limits, handing out),
 `answers.py` (the form of an answer), `extension.js` (the shell's side: places of windows), `atspi.py` (AT-SPI over
-D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders).
+D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py` (ends processes, removes folders),
+`workflow.py` (keeps the session's steps and saves them), `workflow_file.py` (the file: its form, limits and checks),
+`workflow_run.py` (the replay), `naming.py` (inside the session: names a node, window or point and finds it again).
 With `--real` or `--real-only` (`docs/DESKTOP-REAL.md`) also `real.py` (the server's side), `real_target.py` (where the
 user's session is, the locks, the halt), and beside that session `real_helper.py` (what is asked before a request),
 `real_screen.py` (the windows, with and without the extension), `real_gestures.py` (the requests, with the guard before

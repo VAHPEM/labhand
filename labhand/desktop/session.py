@@ -3,6 +3,7 @@
 Three processes: this one, the watcher (owns the session, ends it when our pipe to it closes) and the helper (inside
 the session, reads and acts on windows). Every method returns {"ok", "status", "reason", ...} and has a time limit.
 """
+import contextlib
 import functools
 import json
 import os
@@ -20,6 +21,7 @@ SYSTEM_PYTHON = "/usr/bin/python3"         # the one that has `gi`
 BARE = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 START_S, STOP_S, ASK_S, BUSY_S = 75, 30, 15, 30
 TEXT_MAX = 20000
+BUSY = "another call is still running"
 READ_S = 35                                # tesseract's own limit is 20 s (reading.py), the picture comes before it
 LANGS = re.compile(r"[A-Za-z]{3,8}(_[A-Za-z]{3,8}){0,2}(\+[A-Za-z]{3,8}(_[A-Za-z]{3,8}){0,2}){0,3}")
 ACTIONS = ("focus", "move", "resize", "maximize", "unmaximize", "minimize", "close")
@@ -46,18 +48,17 @@ def answered(method, name=""):
                           if screen == "real" else "screen must be 'hidden' or 'real'")
         if self.only_real:
             return result(False, "refused", "this server has only the real screen: give screen='real'")
-        if not self.lock.acquire(timeout=BUSY_S):
-            return result(False, "refused", "another call is still running")
-        try:
-            return method(self, *args, **kw)
-        except No as e:
-            return result(False, e.status, str(e), **e.fields)
-        except (guard.Refused, limits.BadSetting) as e:
-            return result(False, "refused", str(e))
-        except Exception as e:  # noqa: BLE001
-            return result(False, "unverified", f"{type(e).__name__}: {e}")
-        finally:
-            self.lock.release()
+        with self.hold() as free:
+            if not free:
+                return result(False, "refused", BUSY)
+            try:
+                return method(self, *args, **kw)
+            except No as e:
+                return result(False, e.status, str(e), **e.fields)
+            except (guard.Refused, limits.BadSetting) as e:
+                return result(False, "refused", str(e))
+            except Exception as e:  # noqa: BLE001
+                return result(False, "unverified", f"{type(e).__name__}: {e}")
     return call
 
 
@@ -66,12 +67,28 @@ class Session:
 
     def __init__(self):
         self.lock, self.ending = threading.Lock(), threading.Lock()
+        self.holder = None                 # the thread that has the lock by hold()
         self.watcher = self.helper = self.state = None
         self.remains = None                # the state of an ended session of which something could not be removed
         self.over = "no hidden session is running: call desktop_start"
         self.recording = self.recorded = None      # the recording that runs or was not asked for, the last result
         self.real, self.only_real = None, False        # the user's own session (real.py), when it was asked for
         self.helpers = 0                   # refs of an earlier helper or session never name a node of a later one
+
+    @contextlib.contextmanager
+    def hold(self):
+        """Several calls with no other one between them; yields False when the call that runs does not end in time."""
+        if self.holder == threading.get_ident():
+            yield True
+        elif not self.lock.acquire(timeout=BUSY_S):
+            yield False
+        else:
+            self.holder = threading.get_ident()
+            try:
+                yield True
+            finally:
+                self.holder = None
+                self.lock.release()
 
     # --- the processes
 
@@ -271,6 +288,11 @@ class Session:
                 raise No(f"no window of its own after {wait_s} s; the program {how}{others}{unread}", "unverified",
                          **seen)
             time.sleep(0.1)
+
+    @answered
+    def look(self, op, seconds=5, **fields):
+        """A question of a workflow (naming.py). It changes nothing in the windows."""
+        return self._ask(op, seconds, **fields)
 
     @answered
     def tree(self, app="", max_nodes=200):

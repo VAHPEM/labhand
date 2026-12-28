@@ -1,6 +1,6 @@
 # The real screen of labhand-desktop
 
-How `screen="real"` works. Options and known limits: `docs/DESKTOP.md`, "The real screen". **Not yet measured in a
+How `screen="real"` works. Options and what only a logged-in session can prove: `docs/DESKTOP.md`, "The real screen". **Not yet measured in a
 logged-in session.**
 
 ## Two levels
@@ -110,6 +110,37 @@ seconds, and a key that you type meanwhile would arrive as Ctrl with that key.
 
 Combinations that belong to the desktop (Super, Alt+Tab, Alt+F4, Ctrl+Alt+...) are refused; `window_do` closes a window.
 
+## Measured
+
+Measured on the session that plays the real one, with GTK4, at a load of 60 to 120 on 32 cores:
+
+- **20 of 20** for click, right click, double click, scroll, drag, moving and minimising windows, set text, `ui_type` with
+  Vietnamese by either way, and keys. **Qt 6 is not tested**: no Qt 6 program or binding is installed there.
+- **False stops.** On a busy machine a call is often `refused: user active` although nobody was there. Nothing wrong is sent;
+  wait and call again. The cause: GNOME counts Ctrl, Shift and Alt as two inputs, mostly 1 to 9 ms apart (all others as one),
+  and the second one looks like the user's. Three other rules were measured beside today's with `ctrl+a BackSpace`, on four
+  cores with twelve busy processes each (load of the machine 45 to 155), and single inputs of the user during a long typing:
+
+  | Rule | False stops | Missed inputs of the user |
+  |---|---|---|
+  | today's: later than 25 ms after ours is the user's | 91 of 240 | 7 of 180 |
+  | the first input after ours is ours, for up to 300 ms | 76 of 200 | 7 of 150 |
+  | the same, and 40 ms for a modifier's second count | 38 of 240 | 29 of 180 |
+  | (second run, a stop after more than 200 ms is a miss) today's | 133 of 270 | 28 of 360 |
+  | today's, and 10 ms for a modifier's second count | 76 of 270 | 45 of 360 |
+
+  Whatever made false stops fewer made the user's input be missed more often, so today's rule stays.
+- **Missed input.** On the load above about 1 in 13 single inputs of the user was not seen, or stopped the action later than
+  200 ms (up to 0.5 s); in an earlier run on the same machine 9 of 160 (none of 80 keys, 9 of 80 mouse moves), where the
+  last own event came at most 135 ms later. No key stayed down. What falls into the few milliseconds before labhand's own
+  input arrives is not seen; a real hand sends more than one movement.
+- **A key on its way.** When a terminal comes to the front between two keys, one named key (an arrow, say) can still
+  arrive there: 1 in 20 tries with the extension, 3 in 20 without it. No text did, in 80 tries of typing and pasting; of a
+  paste Ctrl+V itself may arrive, not the text.
+- With more than one monitor or a scale other than 1 every pointer action is `refused`; text, keys and a picture of the
+  whole screen work.
+- GNOME Shell 50 only.
+
 ## Text, clipboard, pictures
 
 `ui_type` writes by the accessibility layer and reads back. Where that is not possible it pastes: the user's clipboard is
@@ -118,3 +149,12 @@ is never written to disk and never logged. **A picture shows whatever is on the 
 `ui_tree`, `ui_find` and `desktop_status` do not tell the texts of password managers, the keyring and login programs: only
 the program, its process id and "withheld". An accessibility bus that needs more than 0.5 s for one question is told as
 `accessibility: slow` in the answer; one that does not answer refuses the action.
+
+## Tests
+
+`tests/desktop/test_real_*.py`. No test reaches the session of the user who is logged in: `tests/conftest.py` sets
+`LABHAND_REAL_BLOCKED`, which can only close the way there, and `test_real_blocked.py` sees it refuse. A hidden session
+plays the real one (`stage.py`), its address goes in by a constructor's argument, and a second client plays the user's hand
+(`user_hand.py`). `test_real_refused.py` and `test_real_fake.py` run again with a copy of the code without the guard:
+there the input must arrive.
+`test_real_workflow.py` sees every request that only the hidden screen has, and every step of a workflow, refused here.

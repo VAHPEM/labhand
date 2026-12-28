@@ -79,6 +79,7 @@ class Real(Session):
     open = _none("no program is started on the real screen: use the hidden one")
     read = _none("ui_read is not offered on the real screen: use ui_tree or ui_screenshot")
     record_start = record_stop = _none("the real screen is not recorded")
+    look = _none("a workflow runs on the hidden screen only")
 
     def cancelled(self, call):
         pass
