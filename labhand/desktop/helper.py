@@ -13,7 +13,25 @@ import gestures
 import guard
 import naming
 import procs
-from atspi import A, PLAIN, PROPS, SECRET, Bus, Fail, Node, _read, actions_of, apps, chosen, connect, role_of, walk
+from atspi import (
+    A,
+    PLAIN,
+    PROPS,
+    SECRET,
+    Bus,
+    Fail,
+    Node,
+    _read,
+    actions_of,
+    apps,
+    characters,
+    chosen,
+    connect,
+    in_utf16,
+    position,
+    role_of,
+    walk,
+)
 
 MASKS = "\u2022\u25cf*"                     # what a password field shows; GTK4 does not name its role
 TEXT_SHOWN = 200
@@ -259,20 +277,25 @@ class Helper:
     def set_text(self, q, end):
         n, text = self.node(q["ref"], end), q["text"]
         if "EditableText" not in n.interfaces or "read-only" in n.states or "editable" not in n.states:
-            raise No(f"this {n.role} cannot be edited")
+            no_way = "editable" in n.states and "read-only" not in n.states
+            raise No(f"this {n.role} cannot be edited" + (
+                ": its program offers no way to set a text; click into it and use ui_type" if no_way else ""))
         if not n.states & {"enabled", "sensitive"}:
             raise No(f"this {n.role} is disabled")
         edit = A + "EditableText"
         before = self.read_text(n, end)
         if q["mode"] == "insert":
-            at = self.bus.one(end, n.key, PROPS, "Get", "(ss)", A + "Text", "CaretOffset")
-            at = at if 0 <= at <= len(before) else len(before)
-            wanted = before[:at] + text + before[at:]
+            told = self.bus.one(end, n.key, PROPS, "Get", "(ss)", A + "Text", "CaretOffset")
+            wide = in_utf16(self.bus, n.key[0], end)
+            count = characters(before, told, wide)
+            wanted, at = before[:count] + text + before[count:], position(before, count, wide)
+            # told the bytes, Qt also writes what lies behind the text
+            size = position(text, len(text), True) if wide else len(text.encode())
         else:
             at, wanted = 0, text
         try:
             if q["mode"] == "insert":
-                taken = self.bus.one(end, n.key, edit, "InsertText", "(isi)", at, text, len(text.encode()))
+                taken = self.bus.one(end, n.key, edit, "InsertText", "(isi)", at, text, size)
             else:
                 taken = self.bus.one(end, n.key, edit, "SetTextContents", "(s)", text)
             now = wait_until(lambda: nfc(got) == nfc(wanted) and got if (got := self.read_text(n, end)) else not wanted,

@@ -12,7 +12,7 @@ both measured with GTK 4.22:
 import json
 import time
 
-from atspi import A, PROPS, Fail, Node, _read, extents, states_of
+from atspi import A, PROPS, Fail, Node, _read, extents, states_of, toolkit
 
 SHELL = ("org.gnome.Shell", "/org/labhand/Hidden")
 SIZE_MAX = 100000                          # the room of a parent that tells no box
@@ -20,6 +20,7 @@ INSIDE = 2                                 # pixels kept from a border
 DEPTH_MAX = 80
 CHILDREN_MAX = 4000                        # below one parent; the last is drawn on top, so none is left out
 NEAR = 60                                  # how far a popover's told place may be from its window's
+BORDER_MAX, TITLE_MAX = 12, 80             # of a window that Qt decorates itself; measured with Qt 6.10: 1 and 39
 HOLDERS = {"generic", "panel", "filler", "group", "window", "frame", "section", "unknown", "", "redundant object"}
 ACTIVE = 1                                 # the AT-SPI state of the window that has the focus
 
@@ -59,6 +60,17 @@ def fits(frame, window):
             if _same(frame.view[2:], window[key][2:]):
                 return window[key][:2]
     return None
+
+
+def in_border(told, frame):
+    """The same for Qt, which draws its own title bar and border on Wayland and tells neither: the size it tells is that
+    of the inside. The border is the same left, right and below, the rest above is the title bar. None when that does not
+    fit."""
+    wide, high = frame[2] - told[2], frame[3] - told[3]
+    side = wide // 2
+    if wide < 0 or wide % 2 or side > BORDER_MAX or not side <= high - side <= TITLE_MAX:
+        return None
+    return [frame[0] + side, frame[1] + high - side]
 
 
 def room(view, kids, axis):
@@ -157,21 +169,25 @@ class Places:
                 told = [p["buffer"][k] - above["buffer"][k] - n.view[k] for k in (0, 1)]
                 if above["kind"] == "popup" or max(map(abs, told)) <= NEAR:
                     return i, p, [p["buffer"][0] - n.view[0], p["buffer"][1] - n.view[1]]
-        origin = fits(frame, window)
+        origin = self.origin(frame, window, end)
         if origin is None:
             raise NotThere("the size the program tells for its window is not the shell's; click a point of a picture "
                            "instead")
         return len(chain) - 1, window, origin
 
+    def origin(self, frame, window, end):
+        """The place on the screen of a window's own (0,0), None when it cannot be told."""
+        place = fits(frame, window)
+        if place is None and frame.view and toolkit(self.bus, frame.key[0], end)[0].casefold() == "qt":
+            return in_border(frame.view, window["frame"])
+        return place
+
     def _forgets_padding(self, node, end):
         """GTK4 does, and so may a toolkit that does not say its name; others tell the place as it is, a web page too."""
         if node.key[0] in self.bus.web:
             return False
-        root = (node.key[0], "/org/a11y/atspi/accessible/root")
-        name, version = self.bus.many([(root, PROPS, "Get", "(ss)", A + "Application", p)
-                                       for p in ("ToolkitName", "Version")], end)
-        self.answered(node, end, name, version)
-        name, version = ("" if isinstance(x, Fail) else str(x[0]).strip() for x in (name, version))
+        name, version = toolkit(self.bus, node.key[0], end)
+        self.answered(node, end)
         return not name or name.casefold().startswith("gtk") and not version.startswith("3.")
 
     def answered(self, node, end, *answers):
@@ -254,7 +270,7 @@ class Places:
             below = [Node(tuple(k), n.app, n) for k in kids]
             if depth and (found := self.topmost(below, x, y, end, depth - 1)):
                 return [*found, n]
-            if n.role not in HOLDERS:
+            if n.role not in HOLDERS or n.untold:      # what did not tell its parts may hold something there
                 return [n]
         return []
 

@@ -51,7 +51,7 @@ def test_install_status_remove(home, others):
     home.remove()
     assert ours(home.home) == []
     assert home.names(KEYS[0]) == before[0] and home.names(KEYS[1]) == [n for n in before[1] if n != real_command.UUID]
-    assert len(said := home.remove()) == 1 and said[0].startswith("removed; the running shell forgets it at the next login")
+    assert len(said := home.remove()) == 1 and "its halt key works no longer" in said[0]
 
 
 def test_remove_leaves_the_lock_of_a_running_server(home):

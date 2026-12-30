@@ -324,8 +324,8 @@ through dconf in a home of the tests. Changing the sound was tested against a st
 
 ## The real screen
 
-**Not yet measured in a logged-in session.** Everything here was tried on a hidden session that plays the part of the real
-one, and on a fake bus. "Known limits of the real screen" names what only a logged-in session can prove.
+Measured in a logged-in GNOME 50 session of a virtual machine, and tested on a hidden session that plays the part of the real
+one. "Known limits of the real screen" has the results in short and what is still open.
 
 `screen="real"` is the desktop that the user is logged in to. It is for work that needs an application or a login that is
 open there; everything else belongs on the hidden screen. It asks no question, and it stops as soon as the user touches
@@ -353,25 +353,24 @@ stops, how a halt is cleared, and which windows are never touched: [DESKTOP-REAL
 
 ### Known limits of the real screen
 
-Counts, false stops and missed input, measured on the session that plays the real one: "Measured" in
-[DESKTOP-REAL.md](DESKTOP-REAL.md). In short: on a busy machine a call is often `refused: user active` although nobody was
-there (call again), and a single input of the user can be missed. Qt 6 is not tested. With more than one monitor or a scale
-other than 1 every pointer action is `refused`. GNOME Shell 50 only.
+Counts, times and versions: "Measured in a logged-in session" in [DESKTOP-REAL.md](DESKTOP-REAL.md). In short:
 
-**Only a logged-in session can prove**, and part B must measure:
+- **A browser or an Electron program must be started with `--force-renderer-accessibility`**; without it nothing in its window
+  can be found, and keys and clicks into it are refused. GTK and Qt 6 need nothing.
+- A web page of more than 10000 parts, or one that takes more than 4 s to read, is refused. Ordinary forms, mail, articles and a news
+  page are read whole in 0.1 to 0.5 s, a page of 8000 parts in 3.1 s, before each action.
+- **A window that opens in step with an input can get that one key or press** (a key in 2 of 30 tries in the worst case). It is told:
+  the action ends as `refused`, "may have got the last input", and says how much of a scroll, a double click or a row of keys went out.
+- **A drag that is cut off drops nothing where it can be avoided** (0 of 40 with a window that covers all). When GNOME's top bar cannot be reached (a full-screen window) the
+  answer says "something may have been dropped", and where. A drag to a part that does not tell what it holds is refused.
+- A busy machine: a call is often `refused: user active` although nobody was there (call again). A single mouse event of the user
+  can be missed (9 of 80); keys and real movements of the hand were noticed 160 of 160, within 44 ms.
+- Two hours of work, a call every 2.7 s: no slower, and no more memory or open files than after the first minutes. That was
+  before nine later fixes; after the first five 30 minutes were run, with the same result, after the last four only short rounds.
+- With more than one monitor or a scale other than 1 every pointer action is `refused`. GNOME Shell 50 only.
 
-1. a real mouse and keyboard, through the kernel, stop an action, and how many of their events are missed;
-2. how often false stops come on a normal graphics card and load;
-3. polkit's dialog, the lock screen, the login keyring's dialog: nothing arrives, each also in the middle of an action;
-4. what `org.gnome.ScreenSaver` answers there, and that the remote session's end at a lock is no halt;
-5. GNOME's sign for a remote session is seen by the user, and ending it there is a halt;
-6. `labhand-desktop-real install` and a new login load the extension; `remove` and a new login leave nothing but a halt;
-7. the halt key in every state: over a full-screen window, a menu, the overview;
-8. the user's clipboard with other programs as its owner (a browser, files, pictures);
-9. real applications: Qt 6, browsers, Electron, GTK 3, Xwayland; the installed terminals and password managers are refused;
-   how often a real web page is too large or too slow to be read whole (4000 parts, 4 s), so that nothing is pressed in it;
-10. a session of many hours, a logout and login while the server runs, suspend and resume;
-11. a mouse or keyboard that sends events while nobody touches it (a jittering sensor) would keep labhand out.
+**Still open:** suspend and resume, a machine with a graphics card, Firefox, terminals other than ptyxis, password managers, and a
+mouse or keyboard that sends events while nobody touches it (it would keep labhand out).
 
 ## How it is kept apart
 
@@ -422,8 +421,8 @@ Environment variables of the server:
 ## Limits
 
 - One session per server; several servers may run side by side.
-- Clicks by ref are tested with a GTK4 program, and by hand with a plain GTK 3 one. Other toolkits, Electron and browsers
-  are untested. Points of a picture need no accessibility tree.
+- Clicks by ref are tested on the hidden screen with a GTK4 program, and by hand with a plain GTK 3 one; Qt 6, Chromium and
+  Electron only on the real screen. Points of a picture need no accessibility tree.
 - One screen, at scale 1. Drags use the left button and hold no modifier key.
 - The extension is written for GNOME Shell 50; on another version the session may not start.
 - `ui_find` returns at most 50 nodes, one call reads at most 4000, and a text may have 20,000 characters.

@@ -3,6 +3,7 @@
 `allow` is asked by the engine right before each input, not once per call: a terminal or a dialog can come to the front
 between two keys. It looks at the window that gets this input, the program of that window, and the field with the focus.
 """
+import contextlib
 import time
 
 import engine
@@ -10,8 +11,8 @@ import keys
 import real_guard
 import real_screen
 import real_window
-from atspi import MAX_READ, Fail, Node, _read
-from gestures import Gestures
+from atspi import WHOLE_MAX, Fail, Node, _read
+from gestures import NO_WINDOW, Gestures
 from place import Places
 from real_engine import RealEngine
 from windows import Refuse, listed
@@ -20,7 +21,7 @@ ONE_SCREEN = ("pointer actions are off with more than one monitor or a scaled on
               "ui_act, ui_set_text and keys work")
 
 
-UNREAD = (f"it could not be read whole (up to {MAX_READ} parts in a few seconds), so it may hold a password field; "
+UNREAD = (f"it could not be read whole (up to {WHOLE_MAX} parts in a few seconds), so it may hold a password field; "
           "a shorter page or the hidden screen helps")
 READ_S = 4                                 # for one window as a whole
 PRESS_S = 0.6
@@ -29,11 +30,13 @@ ALT = 0xffe9
 PRESSES = {0xff0d, 0xff8d, 0xfe34, 0x20, 0xff80}       # Return (three of them) and the space bar (two)
 
 
-class RealGestures(Gestures):
+class RealGestures(real_window.Moment, Gestures):
     def __init__(self, helper, screen):
         self.helper, self.bus, self.state, self.screen = helper, helper.bus, helper.state, screen
         self.places = Places(self.bus, screen)
         self.engine = RealEngine(helper.session.con, *screen.size, helper.watch, self.allow, self.still)
+        self.engine.landed, self.engine.free, self.engine.look_along = self.landed, self.free, self.look_along
+        self.engine.came = self.came
         self.programs = real_guard.Programs(helper.shell)
         self.pids = {}                     # of the connections on the accessibility bus
         self.raised, self.busy = None, False
@@ -51,11 +54,22 @@ class RealGestures(Gestures):
         """A new request: `there` are the windows before it."""
         self.end, self.before, self.expected, self.holder, self.looked = end, there, None, None, None
         self.sure = None                   # the window that was judged for the combination that is being sent
+        self.pressed = None                # the window in which a button went down, and the point
+        self.listed = there                # the windows at the last look
+        self.meant = None                  # the window at the point when the request began to send; {} when not told
 
     # --- the guard
 
+    def refused(self, pid):
+        """Why nothing may be done in the windows of this process now, or ""."""
+        return self.programs.refused(pid) or real_guard.chooser_open(self.helper.session, pid)
+
+    def never(self, window):
+        """Why this window is never touched, or ""."""
+        return self.refused(window["pid"]) or real_guard.by_title(window["title"], window["kind"])
+
     def check_window(self, window):
-        if why := self.programs.refused(window["pid"]) or real_guard.by_title(window["title"], window["kind"]):
+        if why := self.never(window):
             raise Refuse(f"the window {self._title(window, why)} ({window['id']}) is never touched: {why}")
 
     def _title(self, window, why):
@@ -70,7 +84,7 @@ class RealGestures(Gestures):
                     self.pids[name] = self.places.pid(Node((name, ""), ""), end)
                 except Fail:
                     return "a part of it belongs to a process that cannot be identified"
-            if why := self.programs.refused(self.pids[name]):
+            if why := self.refused(self.pids[name]):
                 return why
         return ""
 
@@ -109,14 +123,44 @@ class RealGestures(Gestures):
         if not self.screen.extension and real_screen.locked(self.helper.session.con):
             raise Refuse("the screen is locked: nothing is sent to it")
         there = self.screen.windows(end)
+        self.listed = {w["id"] for w in there}
+        self.dragging = bool(self.pressed and self.engine.down and method == "NotifyPointerMotionAbsolute")
+        if self.dragging and self.engine.begun and not self.engine.bar:
+            self.engine.home = False       # also when there is no answer
+            self.engine.home = self.screen.at(*self.engine.begun, end)["window"] == self.pressed[0]["id"]
+        if self.dragging and (below := self.crosses(point)):
+            self._no_new_dialog(there)
+            self.judged = below, point
+            return
+        if self.dragging:
+            there = self.moves_on(point, there)
+            self.listed = {w["id"] for w in there}
         self._no_new_dialog(there)
         if key:
             self._allow_key(values[0], there, point)
         elif method != "NotifyPointerMotionAbsolute" or self.engine.down:      # only to move there does nothing
             window = self._at(point, there)
+            if method != "NotifyPointerMotionAbsolute":
+                self._same_window(window, method == "NotifyPointerButton")
             if method == "NotifyPointerButton":
                 self._press_at(window, point, end)
+                self.pressed = window, point
             self.judged = window, point
+            if self.dragging and window["id"] == self.pressed[0]["id"]:        # it is moved and comes along: no desktop here
+                self.engine.crossed.pop(tuple(map(int, point)), None)
+
+    def _same_window(self, window, press):
+        """All presses and all steps of the wheel of one request are for the window that lay there at first. Only a tooltip
+        or a menu of its program may get a step of the wheel too, and what lay below when it closes; a press there would
+        choose something."""
+        if self.meant is None or window["id"] == self.meant.get("id"):
+            return
+        same = window["pid"] == self.meant.get("pid")
+        if not press and same and self.meant["kind"] == "popup":
+            self.meant = window            # from now on it is for this one
+        elif press or not same or window["kind"] != "popup":
+            raise Refuse(f"{'another window of the same' if same else 'a window of another'} program ({window['id']}) came "
+                         "to lie there: the action ended there")
 
     def _at(self, point, there):
         """The window at a point, which must be an allowed one."""
@@ -130,6 +174,7 @@ class RealGestures(Gestures):
     def _no_new_dialog(self, there):
         for w in there:
             if w["kind"] == "dialog" and w["id"] not in self.before:
+                self._aside(there)
                 raise Refuse(f"the dialog {w['title'][:80]!r} ({w['id']}) opened during the action, which ended there")
 
     def _press_at(self, window, point, end):
@@ -145,14 +190,6 @@ class RealGestures(Gestures):
         self._no_secret_under(nodes)
         self.no_login(window, end, {n.key for n in real_window.above(nodes[0])} if nodes else ())
         self.looked = window["id"], point, time.monotonic()
-
-    def still(self):
-        """Right before the input, after all that takes longer."""
-        if self.judged and not self.screen.still(*self.judged, self.end):
-            self._no_new_dialog(self.screen.windows(self.end))     # it opened since `allow` looked
-            window = self.judged[0]
-            raise Refuse(f"the window {window['title'][:80]!r} ({window['id']}) is no longer the one that gets the input: "
-                         "the action ended there")
 
     def _allow_key(self, key, there, point):
         """All that needs the whole window is judged before the first key of a combination, for the whole of it. While a
@@ -274,8 +311,11 @@ class RealGestures(Gestures):
         return super()._raise(window, end)
 
     def _hit(self, x, y, end, wanted="", nodes=()):
+        """What lies there now gets the whole request, see `_same_window`."""
         self._no_secret_under(nodes)
-        return super()._hit(x, y, end, wanted, nodes)
+        hit = super()._hit(x, y, end, wanted, nodes)
+        self.meant = next((w for w in self.screen.windows(end) if w["id"] == hit), {})
+        return hit
 
     def _nodes_at(self, x, y, end):
         self._under(x, y, end)
@@ -291,17 +331,41 @@ class RealGestures(Gestures):
         self.pointer()
         if why := real_guard.shortcut(keys.modifiers(q["modifiers"]), 0):
             raise Refuse(why)
-        return super().click(q, end)
+        with self._counted(q["count"], "clicks"):
+            return super().click(q, end)
+
+    def _undone(self, *args):
+        self.engine.done = 0               # the press was taken back
+        return super()._undone(*args)
 
     def scroll(self, q, end):
         self.pointer()
-        return super().scroll(q, end)
+        with self._counted(abs(q["down"]) + abs(q["right"]), "wheel steps"):
+            return super().scroll(q, end)
+
+    @contextlib.contextmanager
+    def _counted(self, number, what):
+        """When a request of several inputs ends before its last one, the answer says how many went out."""
+        self.engine.done = 0
+        try:
+            yield
+        except Exception:
+            if self.engine.done and number > 1:
+                self.engine.partly = f"{self.engine.done} of {number} {what} went out"
+            raise
 
     def drag(self, q, end):
         self.pointer()
         for x, y in ((q["x1"], q["y1"]), (q["x2"], q["y2"])):
             self._on_screen(x, y)
-            self._no_secret_under(self._nodes_at(x, y, end))
+            self._no_secret_under(nodes := self._nodes_at(x, y, end))
+        # the window at the start is read whole before the press; of the goal this is all that is asked. The bare desktop has
+        # no password field: a window that is moved comes along, and `allow` refuses the movement there for all else
+        why = self.untold.replace(NO_WINDOW, "") or next((
+            f"the {n.role or 'part'} there does not tell what it holds" for n in nodes if n.fail or n.untold), "") \
+            or next(filter(None, map(real_guard.secret_field, nodes)), "")
+        if why:
+            raise Refuse(f"it cannot be told what lies at the goal, and it may be a password field: {why}")
         return super().drag(q, end)
 
     def _may_type(self, end):
@@ -314,12 +378,14 @@ class RealGestures(Gestures):
         self.expected = window["id"]
 
     def key(self, q, end):
-        for held, key in keys.parse(q["keys"]):
+        presses = keys.parse(q["keys"])
+        for held, key in presses:
             if why := real_guard.shortcut(held, key):
                 raise Refuse(why)
         self._may_type(end)
-        self._no_characters(keys.parse(q["keys"]))
-        return super().key(q, end)
+        self._no_characters(presses)
+        with self._counted(len(presses), "keys"):
+            return super().key(q, end)
 
     def _no_characters(self, combinations):
         """A key goes to the window that has the keyboard when it arrives, and that can be another one than a moment
@@ -366,7 +432,7 @@ class RealGestures(Gestures):
             if not self.screen.extension:
                 row = {k: v for k, v in row.items() if k not in ("x", "y", "width", "height", "state")}
             row = {"app": w["name"] or f"pid {w['pid']}", **row}
-            why = self.programs.refused(w["pid"])
+            why = self.refused(w["pid"])
             if real_guard.keeps_secrets(why, w["name"]):
                 row["title"] = "(withheld)"
             if why := why or real_guard.by_title(w["title"], w["kind"]):

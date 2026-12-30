@@ -177,8 +177,9 @@ D-Bus), `guard.py` (what "hidden" means, and the refusal of all else), `procs.py
 With `--real` or `--real-only` (`docs/DESKTOP-REAL.md`) also `real.py` (the server's side), `real_target.py` (where the
 user's session is, the locks, the halt), and beside that session `real_helper.py` (what is asked before a request),
 `real_screen.py` (the windows, with and without the extension), `real_gestures.py` (the requests, with the guard before
-every input), `real_guard.py` (what is never touched), `real_engine.py` (the user's hand, letting go, the user's
-clipboard); `real_command.py` is the user's own command `labhand-desktop-real`, which no server uses.
+every input), `real_guard.py` (what is never touched), `real_window.py` (what a window holds, and
+which one gets an input), `real_engine.py` (the user's hand, letting go, the user's clipboard), `real_drag.py` (where the
+button of a drag is let go); `real_command.py` is the user's own command `labhand-desktop-real`, which no server uses.
 With `--system` also `system.py` (the tools for the user's own machine), over `system_services.py` (units, journal),
 `system_processes.py`, `system_sound.py` (sound, notifications), `system_settings.py`, `system_guard.py` (what is never
 stopped), `system_mask.py` (hides secrets) and `system_run.py` (programs with a time limit).

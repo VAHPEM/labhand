@@ -138,3 +138,20 @@
   to 5 s, and a `w` typed by the user arrived as Ctrl+W. Judge the whole combination before the first key.
 - **What must hold until the user ends it is deleted by nothing else.** `remove` asked whether a server still runs before it
   deleted the halt; three ways to ask each left a case (idle, without a helper, not asked yet), and that server acted again.
+
+## A logged-in GNOME session
+
+- **Chromium and Electron tell which of their windows is active only after a client has registered for an accessibility event**
+  (Chromium 159, Electron 45). Until then every window says that it is not. A counting script with libatspi beside the test registered
+  one, and so hid this from the test: look with nothing else on the bus.
+- **The portal's file chooser of GNOME 50 is a window of the file manager** (`org.gnome.Nautilus`), not of `xdg-desktop-portal*`.
+- **Electron and Chromium write their command line again as one word with spaces** in `/proc/PID/cmdline`.
+- **Qt takes the length of `InsertText` in units of UTF-16, not bytes.** Told the bytes, it writes what lies behind the text in its
+  memory into the field. Its positions (caret, selection) count the same way: one emoji before the caret shifts everything by one.
+  It also leaves its own title bar and border out of the size that it tells for a window.
+- **The shell lists a new window some milliseconds before it shows it.** In that moment "what lies at this point" still names the
+  window below, and a drop let go there falls into the new one (2 of 20). Ask the list too, not only the point.
+- **Ubuntu's desktop icons are a window that the shell leaves out of its list.** A guard that took what is not listed for new refused
+  every drag across a piece of bare desktop.
+- **A page that shows the browser's own network error is a page too:** its 249 parts were first counted as the test page's.
+  Look at the title before counting.

@@ -5,7 +5,12 @@
 It has a field with a name. password: one for passwords; hidden: a plain entry that shows dots; bare: no field, and
 Ctrl+V is written down; button: a button too; pty: the program holds a pseudo-terminal like every terminal; dialog: F6
 opens a modal dialog 0.1 s later; away: 1 s after the start the field is scrolled out of view, and keeps the keyboard;
-filled: the field has a text; name=: what a label beside the field calls it.
+filled: the field has a text; name=: what a label beside the field calls it; when=FILE: the window opens when the file is
+there; source: a text can be dragged out of the empty part; drop: one can be dropped on the window; shows: the window
+tells then what it got; opens: a drag opens a
+large window of the same program, on which a text can be dropped; asks: that one is a dialog,
+small unless wide, and over the start of the drag; first: a press or a step of the wheel opens it; after=FILE: it opens when the file is there; full, max: the window
+is full screen or maximised.
 """
 import json
 import os
@@ -47,6 +52,43 @@ def listen(win, prefix=""):
     win.add_controller(keys)
 
 
+shown = Gtk.Label(label="nothing yet", hexpand=True)
+
+
+def takes_drops(win):
+    drop = Gtk.DropTarget.new(str, Gdk.DragAction.COPY)
+    drop.connect("drop", lambda _d, text, *_: note("dropped") or "shows" in WHAT and shown.set_label(f"got {text}") or True)
+    win.add_controller(drop)
+
+
+def own(*_):
+    """The window that a drag of this program opens, once."""
+    if "opens" in WHAT:
+        WHAT.remove("opens")
+        win = Gtk.Window(title=TITLE + " own", default_width=1100, default_height=700)
+        if "asks" in WHAT:
+            if "wide" not in WHAT:
+                win.set_default_size(300, 200)
+            win.set_modal(True)
+            win.set_transient_for(app.get_active_window())
+        takes_drops(win)
+        press, wheel = Gtk.GestureClick(), Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        press.connect("pressed", lambda *_: note("own press"))
+        wheel.connect("scroll", lambda *_: note("own scroll") or True)
+        win.add_controller(press)
+        win.add_controller(wheel)
+        after = next((w[6:] for w in WHAT if w.startswith("after=")), "")
+
+        def show():
+            if after and not os.path.exists(after):
+                return True
+            win.present()
+            note("own")
+            return False
+        if show():
+            GLib.timeout_add(5, show)
+
+
 def activate(app):
     win = Gtk.ApplicationWindow(application=app, title=TITLE, default_width=500, default_height=400)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -76,23 +118,46 @@ def activate(app):
     for i in range(60 if "away" in WHAT else 0):
         box.append(Gtk.Label(label=f"line {i}"))
     area = Gtk.Box(vexpand=True)
+    if "shows" in WHAT:
+        area.append(shown)
     press = Gtk.GestureClick(button=0)
     press.connect("pressed", lambda g, n, x, y: note("press", g.get_current_button(), n))
     press.connect("released", lambda g, *_: note("release"))
     press.connect("cancel", lambda *_: note("release"))
-    drag = Gtk.GestureDrag()
-    drag.connect("drag-update", lambda g, dx, dy: note("drag", dx, dy))
+    if "source" in WHAT:
+        drag = Gtk.DragSource(content=Gdk.ContentProvider.new_for_value("dragged"))
+        drag.connect("drag-begin", lambda *_: note("taken") or own())
+    else:
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-update", lambda g, dx, dy: note("drag", dx, dy) or own())
+    if "drop" in WHAT:
+        takes_drops(win)
     wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
     wheel.connect("scroll", lambda *_: note("scroll") or True)
+    if "first" in WHAT:
+        press.connect("pressed", own)
+        wheel.connect("scroll", own)
     for one in (press, drag, wheel):
         area.add_controller(one)
     box.append(area)
     listen(win)
     win.connect("notify::is-active", lambda w, _: note("active", w.is_active()))
-    win.present()
     if "bare" not in WHAT:
         entry.grab_focus()
-    note("open")
+
+    def show(path=""):
+        if path and not os.path.exists(path):
+            return True
+        if "full" in WHAT:
+            win.fullscreen()
+        if "max" in WHAT:
+            win.maximize()
+        win.present()
+        note("open")
+        return False
+    when = next((w[5:] for w in WHAT if w.startswith("when=")), "")
+    if show(when):
+        GLib.timeout_add(5, show, when)
 
 
 if "pty" in WHAT:

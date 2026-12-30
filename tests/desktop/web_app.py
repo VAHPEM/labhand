@@ -34,7 +34,7 @@ PAGE = f"""<title>t</title><script>let n=0</script>
 <input aria-label="Command" {"" if "tab" in WHAT or "secret" in WHAT else "autofocus"} onkeydown="{SAY}'key '+event.key" oninput="{SAY}'text '+this.value">
 <div contenteditable="true" role="none" onkeydown="{SAY}'key '+event.key"></div>"""
 if "long" in WHAT or "deep" in WHAT:
-    PAGE += ("<p>x</p><p>y</p>" if "long" in WHAT else "<p><button>b</button></p>") * 2100
+    PAGE += ("<p>x</p><p>y</p>" if "long" in WHAT else "<p><button>b</button></p>") * 5100
 if "secret" in WHAT or "tab" in WHAT:
     PAGE += f"""<input type="password" id="p" aria-label="Code" {'tabindex="1"' if "tab" in WHAT else ""}
 style="{'position:fixed;left:0;top:0' if "long" in WHAT else ''}" onkeydown="{SAY}'secret key'"

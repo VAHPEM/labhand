@@ -98,7 +98,8 @@ def test_the_fake_desktop_takes_input_when_nothing_is_wrong(fake, extension):
     f = fake(extension=extension)
     out = everything(f, extension)
     good = [k for k, r in out.items() if r["status"] != "refused"]
-    assert set(out) - set(good) <= {"act", "window_do", "click"}, out
+    # its program does not tell where its parts are, so nothing is dragged there
+    assert set(out) - set(good) <= {"act", "window_do", "click", "drag"}, out
     assert ["text", "secret"] in f.got() and ["key", 0xff0d, True] in f.got()
 
 

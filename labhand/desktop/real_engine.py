@@ -18,22 +18,20 @@ from gi.repository import Gio, GLib
 
 import engine
 from atspi import Fail
+from real_drag import Drag, Stopped
 from windows import Refuse
 
 IDLE = "org.gnome.Mutter.IdleMonitor"
 EVERY_S, MARGIN_S = 0.05, 0.025
 STEP_S = 0.002
 NARROW_S, ASK_S = 0.003, 0.015             # an answer that is this exact is good; how long a better one is asked for
+FRESH_S = 0.005                            # so old may the answer about the user be when an input goes out
 PACE_S = 0.04                              # between two inputs of ours: time in which one of the user's is seen
 LAG_S = 0.15                               # so late the accessibility tree tells that a window lost the focus (up to 94 ms)
 KEEP_MAX, TYPES_MAX = 8_000_000, 20        # of the user's clipboard
 META_TYPES = {"TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "DELETE"}
 ACTIVE = "refused: user active"
 GONE = (Gio.DBusError.UNKNOWN_OBJECT, Gio.DBusError.UNKNOWN_METHOD, Gio.DBusError.UNKNOWN_INTERFACE)
-
-
-class Stopped(Refuse):
-    """The user touched something or halted us."""
 
 
 class Watch:
@@ -128,7 +126,10 @@ class Watch:
                 self.let_go()
 
 
-class RealEngine(engine.Engine):
+class RealEngine(Drag):
+    # asked right after a button or a key went down, a step of the wheel and a drop; raises when another window may have it
+    landed = staticmethod(lambda: None)
+
     def __init__(self, connection, width, height, watch, allow, still):
         super().__init__(connection, width, height)
         self.watch, self.allow, self.still = watch, allow, still
@@ -139,6 +140,7 @@ class RealEngine(engine.Engine):
         self.types, self.back = (), None   # what the clipboard offers; what was in it and is put back
         self.ours = False                  # whether what it offers comes from us; else somebody copied since
         self.cut = False                   # the user's hand ended the action before it was done
+        self.done, self.partly = 0, ""     # presses, keys and steps of the wheel sent; what is told when not all were
         watch.let_go = lambda: self.let_go(cut=True)
         connection.signal_subscribe(None, engine.RD + ".Session", "Closed", None, None, 0, self._closed)
         connection.signal_subscribe(None, engine.RD + ".Session", "SelectionOwnerChanged", None, None, 0, self._owner)
@@ -195,6 +197,7 @@ class RealEngine(engine.Engine):
 
     def _gone(self):
         self.session = None
+        self.gone()
         self.down, self.back = [], None
         if not self.ending():
             self.watch.target.halt("the user ended the remote session on the desktop")
@@ -231,6 +234,7 @@ class RealEngine(engine.Engine):
                     return ()              # the thread has let go of it already
                 with contextlib.suppress(Stopped, GLib.Error):     # it would hide an input of the user from the next look
                     self.watch.look()
+                self._cut_off(values[0])
                 self.down.remove(values[0])
                 self._now(method, signature, values)
             self.watch.settle()
@@ -238,19 +242,27 @@ class RealEngine(engine.Engine):
         time.sleep(max(0, self.watch.own + PACE_S - time.monotonic()))
         self.allow(method, values, point)
         with self.mutex:
-            self.still()                   # what allow looked at took time: the window may have lost the focus since
-            try:
-                self.watch.look()          # the last question before the input
-            except Stopped:
-                self.cut = True
-                raise
+            for _ in range(3):             # again when the second answer took so long that the first one is old
+                try:
+                    self.watch.look()
+                except Stopped:
+                    self.cut = True
+                    raise
+                asked = time.monotonic()
+                self.still()               # the last question: a window can have opened since allow, and during the look
+                if time.monotonic() < asked + FRESH_S:
+                    break
             if not self.session:
                 raise Refuse("the remote session was ended; nothing more was sent")
             if signature == "(ib)" or signature == "(ub)":
                 self.down.append(values[0])
             self._now(method, signature, values)
             self.at, self.count = point, self.count + 1
+            if method != "NotifyPointerMotionAbsolute" and (signature != "(ub)" or self.coming and values[0] == self.coming[1]):
+                self.done += 1             # not for a modifier
         self.watch.settle()
+        if method != "NotifyPointerMotionAbsolute":            # a button, a key or a step of the wheel
+            self.landed()
         return ()
 
     def press(self, held, key):
@@ -275,6 +287,7 @@ class RealEngine(engine.Engine):
             while self.down:
                 code = self.down.pop()
                 button = code in engine.BUTTONS.values()
+                self._cut_off(code)
                 try:
                     self._now("NotifyPointerButton" if button else "NotifyKeyboardKeysym", "(ib)" if button else "(ub)",
                               (code, False))

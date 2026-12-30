@@ -62,7 +62,7 @@ def test_what_may_be_done_in_a_window_not_read_whole(_gi, read, role, states, ty
     said = allowed(read, role, states)
     assert [s == "allowed" for s in said] == [typed, pressed], said
     if read != "whole":
-        assert "4000 parts" in said[1] and "hidden screen helps" in said[1], said
+        assert "10000 parts" in said[1] and "hidden screen helps" in said[1], said
 
 
 @pytest.mark.parametrize("number, said", [("79", "allowed"), ("40", "it is a password field"),

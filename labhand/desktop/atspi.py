@@ -18,6 +18,8 @@ DAEMON = ("org.freedesktop.DBus", "/org/freedesktop/DBus")
 CALL_MS = 3000                             # one call to one program; a loaded machine needs more than a moment
 IN_FLIGHT = 100
 MAX_READ = 4000                            # nodes looked at in one call
+WHOLE_MAX, BATCH = 10000, 250              # the same for the guard of the real screen; so many between two looks at the clock
+VIEW_S = 0.3                               # which stops so long before the end: then what is in view can still be read
 STATES = {4: "checked", 5: "collapsed", 7: "editable", 8: "enabled", 9: "expandable", 10: "expanded", 11: "focusable",
           12: "focused", 20: "pressed", 23: "selected", 24: "sensitive", 25: "showing", 32: "indeterminate",
           36: "invalid", 41: "checkable", 43: "read-only"}
@@ -119,6 +121,35 @@ class Bus:
         return answer[0] if len(answer) == 1 else answer
 
 
+def toolkit(bus, name, end):
+    """(name, version) of the toolkit of a program, as it tells them; a program that does not answer is an error."""
+    answers = bus.many([((name, ROOT), PROPS, "Get", "(ss)", A + "Application", p) for p in ("ToolkitName", "Version")],
+                       end)
+    if bad := next((a for a in answers if isinstance(a, Fail) and a.kind in ("slow", "gone")), None):
+        raise bad
+    return tuple("" if isinstance(a, Fail) else str(a[0]).strip() for a in answers)
+
+
+def in_utf16(bus, name, end):
+    """Whether a program counts positions and lengths of a text in units of UTF-16, as Qt does. The others count
+    characters, and the length of a text to insert in bytes. A character outside the BMP is two such units."""
+    return toolkit(bus, name, end)[0].casefold() == "qt"
+
+
+def characters(text, at, wide):
+    """How many characters of `text` lie before the program's position `at`; one that it halves is not counted. A position
+    outside the text is its end."""
+    if not wide:
+        return at if 0 <= at <= len(text) else len(text)
+    raw = text.encode("utf-16-le", "surrogatepass")
+    return len(raw[:2 * at].decode("utf-16-le", "ignore")) if 0 <= 2 * at <= len(raw) else len(text)
+
+
+def position(text, count, wide):
+    """The program's position behind so many characters of `text`."""
+    return len(text[:count].encode("utf-16-le", "surrogatepass")) // 2 if wide else count
+
+
 def states_of(words):
     bits = words[0] | (words[1] << 32 if len(words) > 1 else 0)
     return {name for bit, name in STATES.items() if bits >> bit & 1}
@@ -190,8 +221,9 @@ def extents(bus, key):
     return key, A + "Component", "GetExtents", "(u)", 0 if key[0] in bus.web else 1
 
 
-def _read(bus, nodes, end):
-    """Fill in the nodes; returns the children of each, as keys."""
+def _read(bus, nodes, end, lean=False):
+    """Fill in the nodes; returns the children of each, as keys. `lean`: the place, text, actions and labels only of fields
+    and of what has the focus, which is all that the guard of the real screen judges by."""
     a, calls = A + "Accessible", []
     for n in nodes:
         calls += [(n.key, a, "GetRoleName", None), (n.key, PROPS, "Get", "(ss)", a, "Name"),
@@ -216,10 +248,11 @@ def _read(bus, nodes, end):
     for n, number in zip(fields, bus.many([(n.key, a, "GetRole", None) for n in fields], end)):
         n.secret = _get(number, 0) == SECRET_NUMBER
         n.untold = n.untold or isinstance(number, Fail)
-    acting = [n for n in nodes if "Action" in n.interfaces and n.role not in PLAIN]
+    told = [n for n in nodes if n.states & {"editable", "focused"} or "EditableText" in n.interfaces] if lean else nodes
+    acting = [n for n in told if "Action" in n.interfaces and n.role not in PLAIN]
     for n, names in zip(acting, actions_of(bus, acting, end)):
         n.actions = [] if isinstance(names, Fail) else names
-    for n in nodes:
+    for n in told:
         if "Component" in n.interfaces:
             more.append((n, "extents", extents(bus, n.key)))
         if "Text" in n.interfaces and n.role != SECRET and ("EditableText" in n.interfaces or not n.name):
@@ -268,20 +301,23 @@ def chosen(all_apps, wanted):
     return [a for a in all_apps if want in a.name.casefold() or want == str(a.pid)]
 
 
-def walk(bus, roots, end, hidden=False):
+def walk(bus, roots, end, hidden=False, lean=False):
     """Read the trees below `roots`, level by level. Returns (nodes not in view, True when it was all read).
-    What is not in view is not descended into, unless `hidden`."""
+    What is not in view is not descended into, unless `hidden`. `lean`, with `hidden` only, reads more nodes and less of
+    each: of them it is not told what is in view."""
     level, off, read = list(roots), 0, len(roots)
+    most, batch, stop = (WHOLE_MAX, BATCH, end - VIEW_S) if lean else (MAX_READ, MAX_READ, end)
     first = bus.many([(n.key, A + "Accessible", "GetChildren", None) for n in level], end)
     first = _one_name(bus, [_get(kids, []) for kids in first], end)
     todo = [Node(tuple(k), n.app, n) for n, kids in zip(level, first) for k in kids]
     while todo:
-        if read >= MAX_READ or time.monotonic() > end:
+        if read >= most or time.monotonic() > stop:
             return off, False
-        now, todo = todo[:MAX_READ - read], todo[MAX_READ - read:]
+        size = min(batch, most - read)
+        now, todo = todo[:size], todo[size:]
         read += len(now)
         below = []
-        for n, kids in zip(now, _read(bus, now, end)):
+        for n, kids in zip(now, _read(bus, now, end, lean)):
             around = n.parent.view
             # the widget that holds a web page, and the page's outermost box, say nothing of being shown
             n.visible = n.parent.visible and ("showing" in n.states or not n.states or n.web and n.role == "scroll pane")

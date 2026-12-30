@@ -16,7 +16,7 @@ import guard
 import real_guard
 import real_screen
 import real_target
-from atspi import Bus, Fail, apps, chosen, connect, walk
+from atspi import REGISTRY, Bus, Fail, apps, chosen, connect, walk
 from helper import OPS, Helper, No, quote, say
 from real_engine import Watch
 from real_gestures import RealGestures
@@ -45,6 +45,10 @@ class RealHelper(Helper):
         address = session.con.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None, 0,
                                         10000, None).unpack()[0]
         self.bus = Bus(connect(real_target.check_address(target, address, os.environ)))
+        # Chromium and Electron tell which of their windows is active only once somebody asked for such an event
+        with contextlib.suppress(Fail):
+            self.bus.one(time.monotonic() + 3, (REGISTRY[0], "/org/a11y/atspi/registry"), REGISTRY[0], "RegisterEvent",
+                         "(sass)", "window:activate", [], "")
         self.lock, self.watch, self.used = real_target.Lock(target), Watch(session.con, target), 0.0
         self.monitors = real_screen.monitors(session, end)
         self.state = {"width": self.monitors[0][2], "height": self.monitors[0][3]}
@@ -149,7 +153,7 @@ class RealHelper(Helper):
         end, op, engine = time.monotonic() + q["seconds"], q.get("op"), self.gestures.engine
         self.bus.silent.clear()
         self.session.silent.clear()
-        engine.count, engine.cut = 0, False
+        engine.count, engine.cut, engine.partly, engine.dropped = 0, False, "", ""
         try:
             if op == "real_status":
                 return {"ok": True, "status": "confirmed", "reason": "", **self.status(end)}
@@ -161,19 +165,34 @@ class RealHelper(Helper):
             why = "it did not answer in time" if getattr(e, "kind", "") == "slow" else f"{type(e).__name__}: {e}"
             sent = "" if engine.count else ", nothing was sent"
             answer = {"ok": False, "status": "refused", "reason": f"the session could not be asked{sent}: {why}"}
+            if not engine.count and self._locked():        # it came between the look at the start and the first input
+                answer["reason"] = "the screen is locked, nothing was sent"
         finally:
             self.watch.end()
             engine.let_go()                # nothing is held between two requests, whatever happened
         return self._ended(answer, engine) if op in ACTING else answer
 
+    def _locked(self):
+        """Whether the lock is why something failed: with it the shell turns the extension off."""
+        return not self.session.con.is_closed() and real_screen.locked(self.session.con)
+
     def _ended(self, answer, engine):
-        """What the user's hand, or a refusal in the middle, means for the answer."""
+        """What the user's hand, or a refusal in the middle, means for the answer. Whatever it is: that something may have
+        been dropped is told, once."""
+        dropped = engine.dropped and f"; {engine.dropped}"
         sent = f"; {engine.count} inputs had been sent by then, and everything held was let go" if engine.count else ""
+        if engine.partly and not answer["ok"]:
+            sent, answer = f"; {engine.partly}{sent}", {**answer, "status": "refused"}
         if engine.count and not answer["ok"] and self.target.halted():
             self.watch.why, engine.cut = f"refused: halted ({self.target.why_halted()})", True
         if engine.cut:
-            return {"ok": False, "status": "refused", "reason": (self.watch.why or "refused: user active") + (
+            return {"ok": False, "status": "refused", "reason": (self.watch.why or "refused: user active") + dropped + (
                 sent or "; nothing was sent"), "inputs": engine.count}
+        if engine.count and not answer["ok"] and self._locked():
+            return {**answer, "status": "refused", "reason": f"the screen is locked: the action ended there{dropped}{sent}",
+                    "inputs": engine.count}
+        if not answer["ok"] and engine.dropped not in answer["reason"]:
+            answer = {**answer, "reason": answer["reason"] + dropped}
         if self.watch.why and answer["ok"]:
             note = f"{self.watch.why.removeprefix('refused: ')} after the last input"
             return {**answer, "reason": "; ".join(filter(None, [answer["reason"], note]))}

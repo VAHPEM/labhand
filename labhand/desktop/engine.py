@@ -24,6 +24,12 @@ class Late(Exception):
     """The time of the call is over; what was held has been let go."""
 
 
+def way(start, goal, steps=20):
+    """The points of a drag, the goal last."""
+    (x1, y1), (x2, y2) = start, goal
+    return [(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps) for i in range(1, steps + 1)]
+
+
 class Engine:
     def __init__(self, connection, width, height):
         self.con, self.size = connection, (width, height)
@@ -126,16 +132,22 @@ class Engine:
 
     def drag(self, start, goal, end, still):
         """Press at `start`, where the pointer is already, move in steps, let go. `still` is called just before that."""
-        (x1, y1), (x2, y2), steps = start, goal, 20
         with self.holding([BUTTONS["left"]], "button"):
-            time.sleep(0.05)
-            for i in range(1, steps + 1):
-                if time.monotonic() > end:
-                    raise Late("the time was over in the middle of the drag; the button was let go there")
-                self.move(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
-                time.sleep(STEP)
-            time.sleep(0.1)                # the target must have accepted the offer before the drop
-            still()
+            try:
+                time.sleep(0.05)
+                for x, y in way(start, goal):
+                    if time.monotonic() > end:
+                        raise Late("the time was over in the middle of the drag; the button was let go there")
+                    self.move(x, y)
+                    time.sleep(STEP)
+                time.sleep(0.1)            # the target must have accepted the offer before the drop
+                still()
+            except Exception as error:
+                self.give_up(error)
+                raise
+
+    def give_up(self, error):
+        """A drag failed, and the button is let go next. Here that happens where the pointer is."""
 
     def scroll(self, down, right, end):
         for axis, clicks in ((0, down), (1, right)):

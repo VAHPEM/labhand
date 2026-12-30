@@ -104,10 +104,11 @@ e = real_engine.RealEngine.__new__(real_engine.RealEngine)
 nothing = lambda *_: None
 e.watch = types.SimpleNamespace(own=0, mutex=threading.RLock(), look=nothing, settle=nothing, sent=nothing)
 e.mutex, e.down, e.session, e.opening, e.at, e.count, e.coming = e.watch.mutex, [], "s", False, (5, 5), 0, None
+e.done, e.partly = 0, ""
 window = {"id": "w1", "title": "Notes", "name": "n", "kind": "window", "focused": True, "pid": 1}
 g = real_gestures.RealGestures.__new__(real_gestures.RealGestures)
 g.engine, g.bus, g.monitors, g.pids = e, None, [(0, 0, 9, 9, 1)], {}
-g.programs = types.SimpleNamespace(refused=lambda pid: "")
+g.refused = lambda pid: ""
 g.screen = types.SimpleNamespace(extension=True, desktop=lambda end: "", windows=lambda end: [window],
                                  at=lambda *_: {"window": "w1"}, still=lambda *_: True)
 g.start(time.monotonic() + 20, {"w1"})

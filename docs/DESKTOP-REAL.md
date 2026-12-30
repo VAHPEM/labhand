@@ -1,7 +1,7 @@
 # The real screen of labhand-desktop
 
-How `screen="real"` works. Options and what only a logged-in session can prove: `docs/DESKTOP.md`, "The real screen". **Not yet measured in a
-logged-in session.**
+How `screen="real"` works. Options: `docs/DESKTOP.md`, "The real screen". What was measured in a really logged-in session is
+below, under "Measured in a logged-in session", with what stays open.
 
 ## Two levels
 
@@ -20,9 +20,8 @@ labhand-desktop-real status
 labhand-desktop-real remove     # the files, the entry in GNOME's settings, not a halt
 ```
 
-It goes to `gnome-shell/extensions/real@labhand` in the user's data folder. After a removal the running shell keeps it until
-the next login. It can no longer be asked, as its key is deleted, but Super+Ctrl+Escape still halts labhand; that makes the
-folder with the halt anew.
+It goes to `gnome-shell/extensions/real@labhand` in the user's data folder. A removal unloads it at once, and
+Super+Ctrl+Escape no longer halts labhand then; `labhand-desktop-real halt` still does.
 
 **`remove` never ends a halt**, whether a server runs or not: it says so and leaves the file, and `status` still shows it. A new
 `install` does not end it either. Run `labhand-desktop-real resume`, then `remove` again: that leaves nothing. While a labhand
@@ -80,17 +79,18 @@ program, which has a process of its own, is refused with it. The walk upwards st
 program. A window or node that belongs to `xdg-dbus-proxy` or `bwrap` cannot be identified and is refused, on both levels.
 
 **The desktop portal.** `xdg-desktop-portal*` shows the dialogs that share the screen, allow input or give permissions. Nothing
-is sent there. Its file chooser is the same program and is refused with them: choose the file yourself, or use the hidden screen.
+is sent there. On GNOME 50 its file chooser is a window of the file manager, and which one cannot be told: while a chooser is open,
+**every** window of the file manager is refused, and an action under way ends. Choose the file yourself, or use the hidden screen.
 
 **Password dialogs.** A window that holds a password field, in view or not, is a password dialog whatever its title says:
 `ui_act`, `ui_click`, and Return, space or Alt with a letter by `ui_key` are refused in it. In a web page this holds for the
 form around the password field, or for the whole page when there is no form; the rest of the page can be used. Keys other than
 those go into the field with the focus, never into the password field.
 
-**Windows too large to be read.** Nothing is pressed in a window that cannot be read whole: at most 4000 parts, in 4 s (`ui_act`:
-in the time of the call), and each part must tell what lies in it. A long web page or list is over that, and on a busy machine a shorter one too. Text and keys go there
-only when all that is in view was read and a field in view has the keyboard. The refusal says so. What helps: a shorter page, or
-the hidden screen.
+**Windows too large to be read.** Nothing is pressed in a window that cannot be read whole: at most 10000 parts, in 4 s (`ui_act`:
+in the time of the call), and each part must tell what lies in it. A very long web page or list is over that, and on a busy machine
+a shorter one too. Text and keys go there only when all that is in view was read and a field in view has the keyboard. The refusal
+says so. What helps: a shorter page, or the hidden screen.
 
 **How a password field is known.** By its role; GTK4's own password field tells it as a number (seen with GTK 4.22). Else by the
 dots it shows, by the action that shows its text, or by its name: password, passphrase, passcode, PIN, secret, security code,
@@ -110,12 +110,178 @@ seconds, and a key that you type meanwhile would arrive as Ctrl with that key.
 
 Combinations that belong to the desktop (Super, Alt+Tab, Alt+F4, Ctrl+Alt+...) are refused; `window_do` closes a window.
 
-## Measured
+## Measured in a logged-in session
 
-Measured on the session that plays the real one, with GTK4, at a load of 60 to 120 on 32 cores:
+One virtual machine, a user logged in to GNOME Shell 50.1 on Wayland, 1280 x 800, **no graphics card**, 4 cores, idle beside the
+test. GTK 4.22.4, GTK 3.24.52, Qt 6.10.2, Chromium 159 (snap), Electron 45.8.2. The user's hand was a keyboard, a mouse and a
+tablet made with `/dev/uinput`. What arrived was read from the target program's own log, never from labhand's answer.
+
+**On the accessibility bus as normally started** (`toolkit-accessibility` false): GTK 4, GTK 3 (also under Xwayland) and Qt 6 with
+all their parts. Chromium and Electron only with their window, without anything in it. The setting `toolkit-accessibility`, the
+screen reader's switch and `ACCESSIBILITY_ENABLED=1` changed nothing there. **To use a browser or an Electron program, the user
+must start it with `--force-renderer-accessibility`.** Firefox was not installed: not measured.
+
+**Ten local pages in Chromium with that flag**, limits 10000 parts and 4 s; all ten were read whole:
+
+| Page | Parts | Read whole in | `ui_act` on a button | `ui_key` |
+|---|---|---|---|---|
+| form, login, mail | 272, 243, 788 | 0.1 to 0.3 s | sent, 0.5 to 0.8 s | sent, 0.4 to 0.6 s |
+| article, news front page | 546, 1782 | 0.2 s, 0.5 s | no button to press | sent, 1.1 s, 2.3 s |
+| application of 1000, 3000 parts | 1005, 2559 | 0.4 s, 1.0 s | sent, 1.0 s, 1.6 s | sent, 0.6 s, 1.1 s |
+| application of 5000, 10000 parts | 4113, 8005 | 1.6 s, 3.1 s | sent, 2.0 s, 3.8 s | sent, 1.6 s, 3.3 s |
+| table of 400 rows, 8 columns | 7023 | 2.5 s | not tried | sent, 8.4 s |
+
+`ui_find` still looks at 4000 parts at most; in the table it answered "not every window could be read". With the limit of 4000 that
+the guard had before, the table and the last two applications were refused.
+
+**All kinds of input**, 20 of each, counted in the target's log. With the extension: GTK 4 and Qt 6 all 16 kinds 20 of 20;
+Chromium and Electron the 14 that they offer. `ui_set_text` is refused there, as their fields have no way to set a text: use
+`ui_type`. Of its 40 texts there 3 arrived twice: the call had answered `refused: user active` when the paste was already out, and the
+test simply called again. **When such an answer says that inputs had been sent, look at the window before you call again.** Without
+the extension text, keys and `ui_act` arrive in all four, and all 7 kinds of pointer action are refused. Vietnamese, emoji and characters
+outside the BMP arrive letter for letter.
+
+**The user's input**, 40 single ones each during a long drag and a long typing:
+
+| Input | Noticed within 200 ms | Slowest | Missed |
+|---|---|---|---|
+| a key | 80 of 80 | 44 ms | 0 |
+| a short movement of the hand (12 events, 8 ms apart) | 80 of 80 | 42 ms | 0 |
+| one single mouse event of 2 pixels (measured before the last changes) | 71 of 80 | 55 ms | 9, not noticed at all |
+
+No key or button stayed down. The third row is not what a hand does, but a mouse that sends one event now and then is seen less
+surely.
+
+**Two hours with nobody at the machine** (on the code before the five fixes named below): 125 minutes, 2754 calls, one every
+2.7 s. False stops: 25 in the first 90 minutes, none in the last 35. That was the load of the computer under the virtual machine, not time: in turns, two versions of the code had as many.
+
+| | Start | After 5 minutes | End |
+|---|---|---|---|
+| server: memory, open files | 93 MB, 10 | 97 MB, 10 | 97 MB, 10 |
+| helper: memory, open files | 36 MB, 9 | 54 MB, 10 | 65 MB, 10 (58 to 71 on the way) |
+| a click, a drag, `ui_type`, on average | | 0.63 s, 1.81 s, 0.08 s | 0.56 s, 1.62 s, 0.04 s |
+
+Every key and button that went down came up. The open files of the other programs that listen on the accessibility bus did not grow
+(ibus 16, the GTK portal 15, the desktop icons 23), so labhand's calls add none there. That they grow with every program that is
+started, up to their limit, was seen in an earlier study and not measured again.
+
+**After the five fixes** (the last question before a drop, the look after a step of the wheel, Qt's positions, an unanswered
+question after a key, an unknown goal of a drag) short rounds were run again. What is above and not named here was measured before
+them.
+
+| Round | Tries | Result |
+|---|---|---|
+| a terminal or a GTK 4 window opens after the last movement of a drag | 20 | 11 refused, 9 confirmed with the drop in the right window, none elsewhere |
+| the same in step with a scroll; between the steps of a scroll | 20; 20 | all refused, none elsewhere |
+| the same between the clicks of a double click | 20 | 17 refused, 3 confirmed with both in the right window, none elsewhere |
+| a window that covers all opens in a drag | 40 | all refused, nothing dropped |
+| Qt 6: text behind an emoji and characters outside the BMP, twice in a row | 20 | all right |
+| all kinds of input, also a drag onto a plain area of another program | 5 each | GTK 4, Qt 6, Chromium: all; Electron: all, but one text arrived twice, as the test called again after `user active` |
+| a drag across 60 pixels of bare desktop | 20 | all confirmed and dropped |
+| 10 keys and 10 movements of the user's hand, in a drag and in a typing | 40 | all noticed, the slowest after 14 ms, nothing left down |
+| server and helper killed in a drag | 1 each | the button came up after 38 and 16 ms |
+| time of a drag, a scroll, a click, before and after the fixes | 20 each | 2.22 and 2.36 s, 0.82 and 0.82 s, 0.65 and 0.70 s |
+
+In that round of the hand 33 more typings of 50 keys had stopped as `user active` before the hand came, and were tried again: a long
+row of keys is where false stops are most frequent.
+
+**The two hours above were not repeated after the fixes, only 30 minutes:** 636 calls, one false stop. The helper grew from 34 to 44 MB in the
+first 10 minutes and stayed there; open files (server 6, helper 10) and the times of all actions stayed the same.
+
+**After four more repairs** (where a stopped drag lets go, moving a window by its title bar, a scroll that begins on a tooltip, the
+text about a possible drop) these rounds were run on the final code; the two hours, the 30 minutes and the table above are from before:
+
+| Round | Tries | Result |
+|---|---|---|
+| the user's hand stops a drag over the bare desktop, a terminal has come to lie over the start | 10 | nothing in the terminal, let go over the top bar, at most 113 ms after the hand |
+| the same with `halt` | 10 | the same, at most 137 ms |
+| a GTK 4 window moved by its title bar by 620 and 260 pixels to a free place; a Qt 6 one | 20; 5 | all moved, `confirmed` |
+| a window that covers all opens in a drag | 10 | all refused, nothing dropped |
+| a window opens after the last movement of a drag | 10 | 7 refused, 3 confirmed with the drop in the right window, none elsewhere |
+| a drag across 60 pixels of bare desktop | 10 | all confirmed and dropped |
+| all kinds of input, GTK 4 and Qt 6 | 5 each | all arrived |
+
+In the first two rounds the test made each step of the drag 100 ms longer, and a stop can wait for the step under way.
+
+**Refused windows.** The terminal ptyxis, polkit's dialog, the lock screen, the keyring's dialog, a password field in GTK 4, Qt 6 and
+Chromium. Before an action: no key, text, click or drag arrived; scrolling and minimising a window with a password field are allowed.
+Opening at some moment of a typing, a drag or `ui_type`, 9 times each: no key press, text or click arrived in 72 of 72
+(those seven and the portal's file chooser). The **release** of an arrow key that went down before can reach the new window. Dialogs of the desktop took the exact password
+afterwards, so nothing had come before it. Ptyxis is the only terminal installed there. In step with an input it is not as good:
+
+**A window that opens in step with an input.** The last question and the input are two messages to the shell, and a window can get
+the focus between them. This cannot be closed from outside the shell. The worst case, a GTK 4 password window started at the same
+moment as the action, 90 tries: **one key reached it in 2 of 30**, a press in 0 of 30 drags and 0 of 30 clicks (1 of 30 drags in
+the run before). That is one press, or one key or combination, never more:
+
+- After each press, key, step of the wheel and drop labhand looks again. When another window may have got it, the action ends as
+  `refused`, "may have got the last input", never `confirmed`. Without the extension the accessibility bus is asked; no answer
+  in time refuses too.
+- All steps of a scroll, and all presses of a double or triple click, are for the window that got the first one. A menu or tooltip
+  of the same program may get a wheel step too, and so may the program's window below a menu or tooltip that got the first step and
+  closed; nothing else. A press never goes on to another window. When an action stops part way the answer says how much went out
+  ("3 of 10 wheel steps went out"): look before you call again.
+- `ui_type` sends no character as a key. Of a paste, Ctrl+V itself can arrive, not the text.
+- While a button is held, a new window of another program, or of a kind that is never touched, ends the action before the next
+  movement. A new window of the same program (a menu, a drag icon, a target that opens) does not.
+- A new window that got the press sees the press, one movement away and a release outside it: no click. When it covers all of the
+  first window and GNOME's top bar cannot be reached, the release goes to it as well, and that is a click there.
+
+**Where a drag lets go.** The last question before the drop is what lies at the goal, after the pause that the target needs. When the
+program there does not answer, or does not tell what the part holds, the drag is refused: it may be a password field. A plain area
+of a program that answers is fine.
+
+- **A drag that is cut off** goes back to a free point of the window where it began. When a window has opened since the action began
+  the button is let go over an empty part of GNOME's top bar instead: the shell lists a window some milliseconds before it shows it,
+  so what looks free may not be. There a dropped file (3 of 3) or selected text (10 of 10) changes nothing. **A tab of a text editor
+  comes loose as a window of its own,** as it also does when it is let go over its own window.
+- **When the bar cannot be reached** (a full-screen window, no bar), or nothing free is left, or a window opens as the button is let
+  go, the answer is `refused` and says "something may have been dropped", and on which window when that is known. It says so too when
+  the screen was locked in the drag. When nothing free is left the pointer stays where it is; it never goes to a covered start.
+- **When the user's hand or a halt stops the drag** the button is let go without a question to the shell, which could take a second to
+  answer. That happens where the pointer is, and the answer says that something may have been dropped there. Over the bare desktop
+  the pointer first goes to a point of the top bar that was found free before the button went down, and nothing is dropped. Without
+  such a point it goes to where the drag began, if that still lay in its first window at the last look; else it stays. When the shell
+  itself ends the session, by GNOME's own sign or the lock, it lets go where the pointer is, also over the desktop; the answer says so.
+- **Across the bare desktop.** The desktop's icons are a window that the shell does not list. A drag may cross it when it lay at
+  that point before the button went down and is still the same window. It gets no press and no drop: a drag of anything but a window
+  that ends there goes out, is cut off before its last movement, and is `refused`. A drag of less than 20 pixels to the left or
+  up that ends on the desktop's icons is cut off after its last movement, not before it; nothing drops.
+- **Moving a window by its title bar** to a free place works: the window comes along, so the goal lies in it. When such a drag is
+  refused on its way, the button may be let go over the top bar, and GNOME then maximises the window.
+- **Making a window larger by its edge** is not reliable: use `window_do` with `resize`. Taken 3 pixels outside the edge, the window
+  grew up to the last step, but the answer is `refused`, "a part of the desktop itself lies there", as the pointer ends beside the
+  window (GTK 4 and Qt 6). Taken 1 pixel inside, it worked in Qt 6 (from the corner only the height grew), and in GTK 4 it did
+  nothing and was `refused`.
+
+**Halt and lock.** Super+Ctrl+Escape halted 5 of 5 times each over a normal window, a full-screen window, a menu, the overview, the
+shell's own menu, in a drag and in a typing, within 187 ms from the first of the three keys. While labhand has the screen, GNOME shows
+an orange button "Stop Screen Sharing" in the top bar, also in a picture; a click on it halted 10 of 10. `resume` clears both.
+`org.gnome.ScreenSaver.GetActive` answers false, and true on the lock screen; a lock in the middle of an action ended it 6 of 6
+times, was no halt, and labhand acted again after the unlock.
+
+**Extension.** Loaded after `install` and a new login. After `remove` GNOME unloads it **at once**, so its halt key ends there; use
+`labhand-desktop-real halt` until the server is gone. After `remove` and a new login nothing was left but a halt that was on, and it
+said so; after `resume` and `remove` nothing. 105 clicks by ref with overlapping windows, some while a third one opened: none
+in a wrong window.
+
+**Endings.** Server or helper killed 78 times in a drag, a typing or with a modifier held: nothing stayed down, no late event, no
+screen cast left (looked at 24 times), and the user's next key came plain. After a logout and login in an action the same
+server works in the new session; the action itself answers `unverified`.
+
+**The clipboard** after a paste: a browser's (8 types) and a picture came back 5 of 5. Of the file manager's five types three were
+the same; the two of the file portal hold a one-time key that is new at every reading, so whether a sandboxed program can still paste
+such files is open. A text of 2.6 MB cannot be put back: nothing was pasted and it was left alone.
+
+**Not measured:** suspend and resume (the machine's login manager refuses it), a graphics card, Firefox, other terminals and password
+managers, a mouse that sends events while nobody touches it (it would keep labhand out).
+
+## Measured on a session that plays the real one
+
+With GTK4, at a load of 60 to 120 on 32 cores:
 
 - **20 of 20** for click, right click, double click, scroll, drag, moving and minimising windows, set text, `ui_type` with
-  Vietnamese by either way, and keys. **Qt 6 is not tested**: no Qt 6 program or binding is installed there.
+  Vietnamese by either way, and keys.
 - **False stops.** On a busy machine a call is often `refused: user active` although nobody was there. Nothing wrong is sent;
   wait and call again. The cause: GNOME counts Ctrl, Shift and Alt as two inputs, mostly 1 to 9 ms apart (all others as one),
   and the second one looks like the user's. Three other rules were measured beside today's with `ctrl+a BackSpace`, on four

@@ -7,9 +7,9 @@ import time
 
 import engine
 import keys
-from atspi import A, SECRET, Fail, Node, _read, apps
+from atspi import A, PROPS, SECRET, Fail, Node, _read, apps, characters, in_utf16, position
 from naming import Names
-from place import NotThere, Places, Screen, fits
+from place import NotThere, Places, Screen
 from press import Back
 from windows import SETTLE_S, Refuse, Windows, listed
 
@@ -17,9 +17,12 @@ LOOK_S = 0.4                               # how long an effect is waited for; a
 SEEN = {"checked", "pressed", "selected", "expanded", "collapsed", "indeterminate", "focused", "showing"}
 LOOKED = "looked at: the node there, the windows; read the window or take a picture to see the effect"
 WATCHED = 40
+NO_WINDOW = "no window lies there"
 
 
 class Gestures(Windows, Names):
+    untold = ""                            # why the last _nodes_at could not tell what lies there
+
     def __init__(self, helper):
         self.helper, self.bus, self.state = helper, helper.bus, helper.state
         self.screen = Screen(helper.session, self.state["width"], self.state["height"])
@@ -100,11 +103,14 @@ class Gestures(Windows, Names):
             raise Refuse(f"the point {name}({x}, {y}) is not on the screen of {width}x{height}")
 
     def _nodes_at(self, x, y, end):
-        """The node at a point of the screen and a few above it, as far as the program tells; else []."""
+        """The node at a point of the screen and a few above it, as far as the program tells; else []. `untold` says why
+        when that is because it could not be told, and is "" when nothing special lies there."""
+        self.untold = ""
         try:
             over = self.screen.at(x, y, end)["window"]
             window = self.screen.window(over, end) if over else None
             if not window:
+                self.untold = NO_WINDOW
                 return []
             for app in apps(self.bus, end):
                 if app.pid != window["pid"]:
@@ -113,12 +119,15 @@ class Gestures(Windows, Names):
                 frames = [Node(tuple(k), app.name) for k in kids]
                 _read(self.bus, frames, end)
                 for frame in frames:
-                    if (origin := fits(frame, window)) is None or self.places.window_of(
+                    if (origin := self.places.origin(frame, window, end)) is None or self.places.window_of(
                             frame, app.pid, end)["id"] != window["id"]:
                         continue
                     return self.places.topmost([frame], x - origin[0], y - origin[1], end)[:4]
-        except (Fail, NotThere):
-            pass                           # it is only what is looked at; the input does not depend on it
+            self.untold = "its program does not tell where its parts are"
+        except Fail as e:                  # it is only what is looked at; in a hidden session no input depends on it
+            self.untold = "its program did not answer in time" if e.kind == "slow" else f"its program answered: {e}"
+        except NotThere as e:
+            self.untold = str(e)
         return []
 
     def _raise(self, window, end):
@@ -294,11 +303,15 @@ class Gestures(Windows, Names):
         def still():
             where = {w["id"]: w["frame"] for w in self.screen.windows(end)}
             moved.update({k: v for k, v in where.items() if k in before[2] and before[2][k]["frame"] != v})
+            self.may_drop((q["x2"], q["y2"]))
         self.engine.drag((q["x1"], q["y1"]), (q["x2"], q["y2"]), end, still)
         effect = self._effect(before, end)
         if moved:
             effect["moved"] = [listed(w) for w in self.screen.windows(end) if w["id"] in moved]
         return self._said(effect, window=hit)
+
+    def may_drop(self, goal):
+        """The last thing before the button of a drag is let go. The real screen asks here what lies at the goal."""
 
     def scroll(self, q, end):
         (x, y), nodes, wanted, _ = self._go(q, end)
@@ -386,17 +399,31 @@ class Gestures(Windows, Names):
         return None if isinstance(found, Fail) else found[0]
 
     def _insert(self, node, text, end):
-        """As typing does: a selection is replaced, and the cursor stands behind the new text."""
+        """As typing does: a selection is replaced, and the cursor stands behind the new text. The program's positions are
+        turned into characters and back, so that none ever falls between the two halves of one."""
         chosen = self.bus.many([(node.key, A + "Text", "GetNSelections", None),
                                 (node.key, A + "Text", "GetSelection", "(i)", 0)], end)
+        wide = in_utf16(self.bus, node.key[0], end)
         if not any(isinstance(c, Fail) for c in chosen) and chosen[0][0] > 0:
-            first, last = sorted(chosen[1][:2])
+            held = self.helper.read_text(node, end)
+            first, last = (position(held, characters(held, at, wide), wide) for at in sorted(chosen[1][:2]))
             if last > first:
                 self.bus.one(end, node.key, A + "EditableText", "DeleteText", "(ii)", first, last)
                 self.bus.many([(node.key, A + "Text", "SetCaretOffset", "(i)", first)], end)
-        at = self.bus.one(end, node.key, "org.freedesktop.DBus.Properties", "Get", "(ss)", A + "Text", "CaretOffset")
+                try:
+                    return self._put_in(node, text, wide, end)
+                except Exception as e:     # Fail, or the helper's No
+                    raise Refuse(f"the selected text was deleted, but the new text may not be there: {e}",
+                                 getattr(e, "status", "unverified")) from None
+        return self._put_in(node, text, wide, end)
+
+    def _put_in(self, node, text, wide, end):
+        told = self.bus.one(end, node.key, PROPS, "Get", "(ss)", A + "Text", "CaretOffset")
+        held = self.helper.read_text(node, end)
+        at = characters(held, told, wide)
         out = self.helper.set_text({"ref": self.helper.ref(node), "text": text, "mode": "insert"}, end)
-        self.bus.many([(node.key, A + "Text", "SetCaretOffset", "(i)", at + len(text))], end)
+        behind = position(held[:at] + text, at + len(text), wide)
+        self.bus.many([(node.key, A + "Text", "SetCaretOffset", "(i)", behind)], end)
         return out
 
 

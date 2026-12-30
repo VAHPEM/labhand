@@ -386,7 +386,7 @@ g = real_gestures.RealGestures.__new__(real_gestures.RealGestures)
 form = {"id": "w1", "title": "Form", "kind": "window"}
 there = [form, *([{"id": "w2", "title": "Sheet", "kind": "dialog"}] if sys.argv[2] == "dialog" else [])]
 g.screen = types.SimpleNamespace(still=lambda *_: False, windows=lambda end: there)
-g.end, g.before, g.judged = 0, {"w1"}, (form, None)
+g.end, g.before, g.judged, g.pressed = 0, {"w1"}, (form, None), None
 try:
     g.still()
 except real_gestures.Refuse as e:

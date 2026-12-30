@@ -89,7 +89,8 @@ class Home:
                             "it, and remove after that leaves nothing")
             elif not who:
                 os.rmdir(self.target.folder)
-        return ["removed; the running shell forgets it at the next login, and until then its halt key still halts", *said]
+        return ["removed: GNOME unloads it at once, and its halt key works no longer; `labhand-desktop-real halt` "
+                "still does", *said]
 
     def status(self):
         there = os.path.exists(self.folder + "/extension.js")

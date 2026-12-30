@@ -139,7 +139,8 @@ export default class Hidden extends Extension {
         const names = [];
         for (; actor && actor !== global.stage; actor = actor.get_parent()) {
             if (actor instanceof Meta.WindowActor)
-                return JSON.stringify({window: idOf(actor.meta_window), title: actor.meta_window.get_title() ?? ''});
+                return JSON.stringify({window: idOf(actor.meta_window), title: actor.meta_window.get_title() ?? '',
+                    pid: actor.meta_window.get_pid()});       // Windows does not list each, as the desktop's icons
             if (actor.name)
                 names.push(actor.name);
             else if (!names.length)

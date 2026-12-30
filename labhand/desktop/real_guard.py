@@ -1,5 +1,5 @@
 """Which windows of the real screen are never touched: terminals, ccbridge, password managers, the keyring, every dialog
-that asks for a password, and whatever cannot be identified. Runs in the helper; standard library only.
+that asks for a password, and whatever cannot be identified. Runs in the helper.
 
 A window is judged by its processes, which the bus or the shell tells, and by those above them: the executable, the
 script that an interpreter runs, and whether one holds the master side of a pseudo-terminal, which every terminal must. What a
@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 import procs
+from atspi import DAEMON, Fail
 
 TERMINALS = ("ptyxis*", "gnome-terminal*", "kgx", "gnome-console*", "konsole*", "xterm*", "uxterm", "rxvt*", "urxvt*",
              "alacritty*", "kitty*", "foot", "footclient", "wezterm*", "ghostty*", "tilix*", "terminator*", "guake*",
@@ -35,6 +36,8 @@ GENERAL = {"app", "main", "index", "init", "cli", "run", "start", "launch", "lau
            "python", "python3", "node", "node_modules", "scripts", "program", "gui"}
 ABOVE_MAX = 64
 GONE = "a process above it ended just now"
+CHOOSERS = ("org.gnome.Nautilus", "org.gnome.NautilusDevel")       # the file manager shows the portal's (GNOME 50)
+ASKING = "/org/freedesktop/portal/desktop/request"     # below it lies an object for each dialog that is open
 INTERPRETERS = ("python*", "node", "nodejs", "gjs*", "java", "perl*", "ruby*", "bash", "sh", "dash", "zsh", "lua*",
                 "electron*", "wine*", "env")
 PASSWORD = ("password", "passphrase", "passcode", "passwort", "mật khẩu", "mot de passe", "contraseña")
@@ -73,6 +76,23 @@ def _named(words):
 
 def _plain(name):
     return name.casefold().removeprefix("__").split(".")[0].removesuffix("__")
+
+
+def _apart(words, exe):
+    """Electron writes its command line again as one word with spaces. The script in it is the path after the options, which
+    may have spaces in it: just one way to read it must be a file that is there. Else no script is told, which is refused
+    as one that cannot be identified."""
+    if not _match(os.path.basename(exe).casefold(), ("electron*",)) or any(words[1:]) or " " not in words[0]:
+        return words
+    pieces, out = words[0].removeprefix(exe).split(" ")[1:], [exe]
+    for i, piece in enumerate(pieces):
+        if piece.startswith("/"):
+            ends = [j for j in range(i + 1, len(pieces) + 1) if os.path.exists(" ".join(pieces[i:j]))]
+            return [*out, " ".join(pieces[i:ends[0]]), *pieces[ends[0]:]] if len(ends) == 1 else [exe]
+        if piece and not piece.startswith("-"):
+            return [exe]                   # a path from an unknown folder, or the rest of an option with a space
+        out += [piece] if piece else []
+    return out
 
 
 class Programs:
@@ -134,7 +154,7 @@ class Programs:
                 return "it is a program of another user"
             exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                words = f.read(8192).decode("utf-8", "replace").split("\0")
+                words = _apart(f.read(8192).decode("utf-8", "replace").split("\0"), exe)
         except OSError:
             return "its executable cannot be identified"
         if what := _kind(exe):
@@ -203,10 +223,13 @@ class Programs:
         for child in procs.descendants(pid):
             try:
                 with open(f"/proc/{child}/cmdline", "rb") as f:
-                    words = f.read(4096).split(b"\0")
+                    line = f.read(4096)
             except OSError:
                 continue
-            if b"--type=renderer" in words or os.path.basename(words[0]).startswith((b"WebKitWeb", b"QtWebEngine")):
+            program = os.path.basename(line.split(b"\0")[0])
+            # Chromium and Electron write their line again, as one word with spaces
+            if b"--type=renderer" in line.replace(b"\0", b" ").split(b" ") or \
+                    program.startswith((b"WebKitWeb", b"QtWebEngine")):
                 return True
         return False
 
@@ -219,6 +242,29 @@ def _stat(pid):
         return (fields[0], *map(int, fields[1:5]), int(fields[19]))
     except (OSError, IndexError, ValueError):
         return None
+
+
+def chooser_open(bus, pid):
+    """Why nothing may be done in the windows of the file manager now, or "": it also shows the portal's file chooser, and
+    which of its windows that is cannot be told, so all of them are left alone while one is open."""
+    end, unsure = time.monotonic() + 1, "it cannot be told whether it shows the file chooser of the desktop portal"
+    for name in CHOOSERS:
+        try:
+            if bus.one(end, DAEMON, DAEMON[0], "GetConnectionUnixProcessID", "(s)", name) != pid:
+                continue
+        except Fail as e:
+            if e.kind != "gone":           # else nobody has that name
+                return unsure
+            continue
+        try:
+            tree = bus.one(end, (name, ASKING), DAEMON[0] + ".Introspectable", "Introspect", None)
+        except Fail as e:
+            if e.kind != "missing":        # else it never showed one
+                return unsure
+            continue
+        if "<node name=" in tree:
+            return "it shows the file chooser of the desktop portal, and which of its windows that is cannot be told"
+    return ""
 
 
 def keeps_secrets(why, *names):
