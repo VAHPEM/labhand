@@ -395,21 +395,56 @@ python3 -m beacon watch --run ~/beacon-runs/fo13 --cwd ~/ctf/fo13          # run
   cost ~37 USD-equivalent alone). The flow:
   1. The runner reads the worker's stream-json; a session's context size is its latest main-session assistant
      message's `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (a subagent's messages
-     carry `parent_tool_use_id`, have their own context and are not counted). It writes the size to
-     `<run>/context.json` (`{"session", "tokens", "ts"}`) for the Stop gate.
-  2. At the worker's next Stop with the context at or past the threshold, the gate allows the stop with why
+     carry `parent_tool_use_id`, have their own context and are not counted). It writes size and limit to
+     `<run>/context.json` (`{"session", "tokens", "ts", "limit"}`) for the hooks.
+  2. From 0.8x the threshold (`CONTEXT_WARN_FACTOR`) on, the PostToolUse hook tells the worker once per session to
+     bring its step to a checkpoint and record it. From the threshold on, the PreToolUse hook refuses every tool
+     but beacon's own and `ToolSearch` (which loads them), so what is left to do is to record and stop. Only the
+     main session under the watchdog: a subagent and an interactive session are not touched.
+  3. At the worker's next Stop with the context at or past the threshold, the gate allows the stop with why
      `context_rotate` instead of blocking. Only under the watchdog: an interactive session is never rotated.
      The terminal decisions (no open problems, waiting on you, the budgets) come first.
-  3. If no Stop comes before 1.5x the threshold (`CONTEXT_CEILING_FACTOR`, e.g. a long tool loop), the runner
-     ends the session the way it stops one today: SIGINT first, then SIGTERM, then SIGKILL of its process group. The session starts with SIGINT and
-     SIGTERM at their defaults (POSIX `preexec_fn`), so a beacon run as a background job (SIGINT ignored,
-     inherited across exec) still ends it at the graceful step, not 30 s later.
-  4. Either way the watch starts the next session FRESH (no `--resume`) with a prompt that says so, and the
+  4. The ceiling, 1.1x the threshold (`CONTEXT_CEILING_FACTOR`; it was 1.5x the threshold until 2026-12-31): when
+     all results of a turn are in, the runner projects the next turn's context (this turn's + its output + the
+     results, at 2.25 bytes per token). If that reaches the ceiling, it ends the session before that turn is
+     answered; it does not interrupt a running tool. A session past the ceiling that runs no tool and does not
+     stop within 10 s is ended too. It ends the way it is stopped today: SIGINT first, then SIGTERM, then SIGKILL
+     of its process group. The session starts with SIGINT and SIGTERM at their defaults (POSIX `preexec_fn`), so a
+     beacon run as a background job (SIGINT ignored, inherited across exec) still ends it at the graceful step,
+     not 30 s later.
+  5. Either way the watch starts the next session FRESH (no `--resume`) with a prompt that says so, and the
      SessionStart hook adds, once, that it continues from the ledger (open problems, evidence, notes) after a
      rotation. Each rotation (this one and `rotate_every`'s) is a `watch.jsonl` line `{"event": "rotate",
      "n", "session", "context_tokens", "threshold", "how": "stop"|"ceiling", "why": "context"|
      "forced_continuations"}` and a ledger event `rotate` (actor `watchdog`); `beacon status`, `beacon: status`
-     and `REPORT.md` show `rotations: N (last: ...)`, and the watch's end line carries `rotations`.
+     and `REPORT.md` show `rotations: N (last: ...)`, and the watch's end line carries `rotations`. A cut also
+     records `projected` and `unread`, the calls whose results no turn read; the next session is told them.
+  6. Once only, also after a crash: a watch that starts looks whether the last session ended for a rotation that
+     nobody recorded (the gate's decision, or `ended` in `context.json`), records it with `"recovered": true`, and
+     tells the next session. A rotation already followed by a session start is not repeated.
+
+  A fresh session that starts close to the threshold still gets room of 0.25x the threshold before its tools close
+  and the runner cuts it (by projection or idle); otherwise a very low threshold would end session after session without any work.
+
+  Why this way (measured 2026-12-31 on 1,007 recorded worker sessions of 4 days, threshold 150,000; 513 passed it).
+  One turn from 60 % of the threshold on adds a median 2.5k-2.7k tokens, but 1 in 100 adds 29k or more, up to 65k:
+  a check after the fact comes too late. The end of a session, simulated on the recordings:
+
+  | way to end | sessions it ends | worst end | ended above 1.1x |
+  |---|---|---|---|
+  | cut at 1.5x (before) | 231 | 1.84x | 231 |
+  | cut at 1.1x of the measured size | 437 | 1.38x | 437 |
+  | cut at 1.0x of the measured size | 513 | 1.32x | 61 |
+  | **tools closed at 1.0x, cut at 1.1x of the projected size** | 513 | 1.11x | 3 |
+
+  The last one was chosen: 61 of the 513 are cut by the projection (3 of them needlessly), the other 452 reach the
+  limit with a median overshoot of 1.5-1.9 % (p95 6.7-9 %) and end by recording and stopping, not by a cut. The 3
+  above 1.1x end at 1.109x at most. Bytes per token: big results have a median 2.3; at 2.0 the projection cuts 77
+  sessions, 17 needlessly, and 1 still ends above 1.1x; at 4, the usual rule of thumb, it misses many more (35 above
+  1.1x in the larger of the two groups measured). The warning comes at 0.8x because 18 of the 513 then have no turn
+  left before the threshold (median left: 4 turns); at 0.85x it is 39 (median 3). Not measured: the turns a session
+  needs to record after its tools closed (the recordings had no such stage; the projection still cuts them at 1.1x),
+  and a threshold of 90,000 (no Haiku session that long was recorded).
 
   A rotation is not a failure: it resets the failure counters and waits for nothing. The fresh session counts
   toward `--max-sessions` exactly like any other new session (one each); rate-limited sessions remain the only

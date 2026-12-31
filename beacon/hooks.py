@@ -21,6 +21,7 @@ refuses that one tool call (GUARD_CRASHED), since allowing it would disarm the g
 """
 import base64
 import fnmatch
+import hashlib
 import itertools
 import json
 import os
@@ -417,6 +418,16 @@ ROTATION_CONTEXT = (
     "was ended {how}, {why}. Nothing of its conversation is "
     "here. Continue from the ledger: the open problems, their evidence and notes (ledger_view, problem_note), "
     "and the files in the project; re-read only what the next step needs.")
+UNREAD_CONTEXT = (" It ended before it read the results of its last calls, which did run (check their effect before "
+                  "you repeat one; read less at once): {unread}")
+CONTEXT_WARNING = (
+    "[beacon] This session's context is at {tokens} of {limit} tokens. Bring the current step to a checkpoint now and "
+    "record it with the beacon tools: the evidence so far, what is half done in which file, what comes next. From "
+    "{limit} on only the beacon tools work; then a fresh session goes on from the ledger, without this conversation.")
+CONTEXT_CLOSED = (
+    "beacon: this session's context limit is reached ({tokens} of {limit} tokens), so only the beacon tools still "
+    "work. Record what is not in the ledger yet (attach_evidence: results, what is half done in which file, what "
+    "comes next), then end your turn: a fresh session goes on from the ledger. This is not a problem to solve.")
 
 
 def _pending_rotation(L):
@@ -460,7 +471,9 @@ def session_start(run, inp):
                                                   else "by the watch (no Stop came)",
                                                   why="after its forced-continuation budget (rotate_every)"
                                                   if rotation.get("why") == "forced_continuations" else
-                                                  "because every turn re-reads the whole context")]
+                                                  "because every turn re-reads the whole context")
+                          + (UNREAD_CONTEXT.format(unread=str(rotation["unread"])[:500])
+                             if rotation.get("unread") else "")]
         for q in answered:
             parts.append(f"The human answered question #{q['id']} ({q['kind']}): {q['answer']}")
         if answered:
@@ -1687,6 +1700,40 @@ GUARD_CRASHED = ("beacon's guard failed on this call (logged to the run's hook-e
                  "guard fails closed. Try a simpler spelling of the command.")
 
 
+def _session_context(run, inp):
+    """(context size, limit) of the main session under the watch; zeros for a subagent (its context is its own),
+    an interactive session (never rotated), or when unknown."""
+    if os.environ.get("BEACON_WATCHDOG") != "1" or inp.get("agent_id"):
+        return 0, 0
+    from .watchdog import read_context_limit
+    return read_context_limit(run_dir(run), inp.get("session_id"))
+
+
+def _context_closed(run, inp):
+    """Why this call is refused at the context limit, or None. ToolSearch stays: it loads the beacon tools."""
+    tool = str(inp.get("tool_name", ""))
+    if tool.startswith(OWN_TOOL_PREFIX) or tool == "ToolSearch":
+        return None
+    tokens, limit = _session_context(run, inp)
+    return CONTEXT_CLOSED.format(tokens=tokens, limit=limit) if limit and tokens >= limit else None
+
+
+def _context_warning(run, inp):
+    """The hook output that tells the worker, once per session, that its context limit is near; or None."""
+    from .watchdog import CONTEXT_WARN_FACTOR
+    tokens, limit = _session_context(run, inp)
+    if not limit or not CONTEXT_WARN_FACTOR * limit <= tokens < limit:
+        return None
+    sid = hashlib.sha256(str(inp.get("session_id")).encode("utf-8", "replace")).hexdigest()[:16]
+    try:      # exclusive creation: of the hooks of parallel calls, one tells it
+        os.close(os.open(os.path.join(run_dir(run), f"context-warned-{sid}"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                         0o600))
+    except OSError:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                   "additionalContext": CONTEXT_WARNING.format(tokens=tokens, limit=limit)}}
+
+
 def pre_tool_use(run, inp):
     cfg = {}
     try:  # the path rules do not depend on the ledger: a broken ledger must not disarm them
@@ -1705,6 +1752,7 @@ def pre_tool_use(run, inp):
     except Exception:  # noqa: BLE001  -- the guard fails closed: a crash refuses the call, never allows it
         _log_error(run, "pre-tool-use (guard crashed; call refused)")
         reason = GUARD_CRASHED
+    reason = reason or _context_closed(run, inp)
     if not reason:
         return None
     _append_jsonl(run, "denials.jsonl", {"ts": time.time(), "tool": inp.get("tool_name"), "reason": reason,
@@ -1731,11 +1779,11 @@ def post_tool_use(run, inp):
                 refresh_if_open(L)
             finally:
                 L.close()
-        return None
+        return _context_warning(run, inp)
     line = activity_line(tool, inp.get("tool_response"))
     line["ts"] = time.time()
     _append_jsonl(run, "activity.jsonl", line)
-    return None
+    return _context_warning(run, inp)
 
 
 # ---------------------------------------------------------------- UserPromptSubmit

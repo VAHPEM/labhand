@@ -1,5 +1,5 @@
 """max_session_context_tokens: a worker session whose context grew past the threshold is rotated (it ends, and a
-fresh session without --resume continues from the ledger), at its next Stop or, with no Stop, at 1.5x by the watch.
+fresh session without --resume continues from the ledger), at its next Stop or, with no Stop, by the watch at its ceiling.
 """
 import json
 import os
@@ -158,7 +158,7 @@ def test_context_rotation_next_session_is_fresh_with_rotation_context(make_run):
 
 
 def test_context_rotation_hard_ceiling_in_the_watch(make_run):
-    """No Stop came: the runner ended the session at 1.5x; the watch rotates (not a failure, no backoff)."""
+    """No Stop came: the runner ended the session at its ceiling; the watch rotates (not a failure, no backoff)."""
     L = make_run(max_session_context_tokens=100_000)
 
     def ceiling(L):
@@ -217,10 +217,11 @@ def test_context_rotation_hard_ceiling_runner_ends_the_session(make_run, fake_cl
     L = make_run()
     monkeypatch.setenv("FAKE_CONTEXT", "150000")
     monkeypatch.setenv("FAKE_MODE", "hang")
+    monkeypatch.setattr("beacon.watchdog.CEILING_IDLE_S", 1.0)
     r = CliRunner(cwd=str(tmp_path), run=L.dir, claude=fake_cli)
     r.context_limit = 100_000
     t0 = time.time()
-    res = r.run(FRESH_PROMPT)
+    res = r.run(FRESH_PROMPT, resume="sess-1")       # a fresh session starting this large gets room first
     assert time.time() - t0 < 30
     assert res.context_ceiling and res.error_kind == "" and res.context_tokens == 150_000
     assert any("context reached 150000" in n for n in res.notices)
@@ -241,7 +242,9 @@ def test_context_rotation_runner_below_ceiling_or_disabled(make_run, fake_cli, t
 
 INHERITED_SIGINT_SCRIPT = textwrap.dedent('''
     import json, signal, sys, threading, time
+    from beacon import watchdog
     from beacon.watchdog import FRESH_PROMPT, CliRunner
+    watchdog.CEILING_IDLE_S = 1.0
     assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN      # inherited, as under `nohup ... &`
     run_dir, cwd, claude = sys.argv[1:4]
     out = {}
@@ -251,7 +254,7 @@ INHERITED_SIGINT_SCRIPT = textwrap.dedent('''
         r.context_limit = 100_000
         t0 = time.time()
         try:
-            res = r.run(FRESH_PROMPT)
+            res = r.run(FRESH_PROMPT, resume="sess-1")
             out[key] = {"s": time.time() - t0, "ceiling": res.context_ceiling, "tokens": res.context_tokens}
         except Exception as e:                                       # preexec_fn failing in a thread, say
             out[key] = {"error": repr(e)}

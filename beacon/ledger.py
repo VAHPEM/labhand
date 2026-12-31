@@ -108,8 +108,8 @@ DEFAULT_CONFIG = {
     "notify_cmd": "",            # run (shell) when the gate lets the run stop
     "rotate_every": 15,          # under the watchdog: forced continuations per session, then a fresh one
     # under the watchdog: a session whose context (input + cache read + cache creation tokens of its latest
-    # assistant message) reaches this ends at its next Stop and a fresh one continues from the ledger; at 1.5x
-    # with no Stop the watch ends it (SIGINT first). 0 = off.
+    # assistant message) reaches this can only use beacon's tools, ends at its next Stop, and a fresh one continues
+    # from the ledger; before a turn past 1.1x the watch ends it (SIGINT first). 0 = off.
     "max_session_context_tokens": 300000,
     "block_internal_tasks": True,  # deny TodoWrite/TaskCreate/TaskUpdate: the ledger is the task list
     "classifier_model": "claude-opus-5-5",   # reads a question left as prose at a stop; decides choices
